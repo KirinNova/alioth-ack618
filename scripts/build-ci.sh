@@ -129,9 +129,10 @@ sed -i 's/^	soc: soc@0 {/	soc: soc {/' "$DTS_DIR/sm8250-android-soc.dtsi"
 sed -i 's/usb_1_dwc3: usb@a600000 {/usb_1_dwc3: dwc3@a600000 {/' "$DTS_DIR/sm8250-android-soc.dtsi"
 cp "$REPO_ROOT/dts/alioth-dtbo-stubs.dtsi" "$DTS_DIR/"
 cp "$REPO_ROOT/dts/sm8250-xiaomi-alioth-ack618.dts" "$DTS_DIR/"
+cp "$REPO_ROOT/dts/sm8250-xiaomi-alioth-ack618-console.dts" "$DTS_DIR/"
 
 if ! grep -q "sm8250-xiaomi-alioth-ack618.dtb" "$DTS_DIR/Makefile"; then
-  echo 'dtb-$(CONFIG_ARCH_QCOM) += sm8250-xiaomi-alioth-ack618.dtb' >> "$DTS_DIR/Makefile"
+  echo 'dtb-$(CONFIG_ARCH_QCOM) += sm8250-xiaomi-alioth-ack618.dtb sm8250-xiaomi-alioth-ack618-console.dtb' >> "$DTS_DIR/Makefile"
 fi
 
 echo "=== Configuring ACK 6.18 (gki_defconfig + alioth-ack618.fragment) ==="
@@ -150,9 +151,10 @@ done
 
 echo "=== Building DTB (with -@ for __symbols__ so ABL dtbo applies) ==="
 make -C "$SRC" O="$OUT" ARCH=arm64 LLVM=1 LLVM_IAS=1 DTC_FLAGS="-@" \
-  qcom/sm8250-xiaomi-alioth-ack618.dtb
+  qcom/sm8250-xiaomi-alioth-ack618.dtb qcom/sm8250-xiaomi-alioth-ack618-console.dtb
 
 cp "$OUT/arch/arm64/boot/dts/qcom/sm8250-xiaomi-alioth-ack618.dtb" "$DIST/"
+cp "$OUT/arch/arm64/boot/dts/qcom/sm8250-xiaomi-alioth-ack618-console.dtb" "$DIST/"
 cp "$OUT/.config" "$DIST/effective.config"
 
 if [ "${DTB_ONLY:-0}" != "1" ]; then

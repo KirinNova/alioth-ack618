@@ -1,0 +1,12 @@
+// SPDX-License-Identifier: GPL-2.0-only OR BSD-2-Clause
+#include "sm8250-xiaomi-alioth-ack618.dts"
+
+/ {
+	/* Match stock K40 vendor_boot base DTB board-id (<0 0>) exactly */
+	qcom,board-id = <0 0>;
+};
+
+/* Disable MSM DRM so simpledrm + fbcon keeps cont_splash and prints live 6.18 boot logs on screen */
+&mdss {
+	status = "disabled";
+};
