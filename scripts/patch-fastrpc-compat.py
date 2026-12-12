@@ -198,17 +198,6 @@ static int fastrpc_419_init_create_static(struct fastrpc_user *fl,
 	inbuf.namelen = init->filelen;
 	inbuf.pageslen = 0;
 
-	if (init->memlen && !fl->cctx->remote_heap) {
-		err = fastrpc_remote_heap_alloc(fl, fl->sctx->dev, init->memlen,
-						&fl->cctx->remote_heap);
-		if (err) {
-			kfree(name);
-			kfree(args);
-			return err;
-		}
-		inbuf.pageslen = 1;
-	}
-
 	fl->pd = USER_PD;
 	args[0].ptr = (u64)(uintptr_t)&inbuf;
 	args[0].length = sizeof(inbuf);
@@ -218,9 +207,10 @@ static int fastrpc_419_init_create_static(struct fastrpc_user *fl,
 	args[1].length = inbuf.namelen;
 	args[1].fd = -1;
 
-	if (fl->cctx->remote_heap) {
-		pages[0].addr = fl->cctx->remote_heap->dma_addr;
-		pages[0].size = fl->cctx->remote_heap->size;
+	if (fl->cctx->remote_heap_addr && fl->cctx->remote_heap_size) {
+		pages[0].addr = fl->cctx->remote_heap_addr;
+		pages[0].size = fl->cctx->remote_heap_size;
+		inbuf.pageslen = 1;
 	}
 	args[2].ptr = (u64)(uintptr_t)pages;
 	args[2].length = sizeof(*pages);
