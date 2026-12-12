@@ -24,6 +24,16 @@
  * Delete following upstream (sm8250.dtsi) reserved
  * memory mappings which are different on this device.
  */
+/delete-node/ &removed_mem;
+/delete-node/ &camera_mem;
+/delete-node/ &wlan_mem;
+/delete-node/ &ipa_fw_mem;
+/delete-node/ &ipa_gsi_mem;
+/delete-node/ &gpu_mem;
+/delete-node/ &npu_mem;
+/delete-node/ &video_mem;
+/delete-node/ &cvp_mem;
+/delete-node/ &cdsp_mem;
 /delete-node/ &adsp_mem;
 /delete-node/ &cdsp_secure_heap;
 /delete-node/ &slpi_mem;
@@ -57,16 +67,15 @@
 		 * and the panel driver have probed. In phase 1 the panel is
 		 * the only log channel besides the USB gadget shell.
 		 */
+		stdout-path = "serial0:115200n8";
+
 		framebuffer0: framebuffer@9c000000 {
 			compatible = "simple-framebuffer";
-			reg = <0x0 0x9c000000 0x0 (1080 * 2400 * 4)>;
+			reg = <0x0 0x9c000000 0x0 0x2300000>;
 			width = <1080>;
 			height = <2400>;
 			stride = <(1080 * 4)>;
 			format = "a8r8g8b8";
-			clocks = <&gcc GCC_DISP_HF_AXI_CLK>,
-				 <&gcc GCC_DISP_SF_AXI_CLK>;
-			power-domains = <&dispcc MDSS_GDSC>;
 		};
 	};
 
@@ -249,29 +258,91 @@
 			max-reason = <5>;	/* KMSG_DUMP_MAX */
 		};
 
-		xbl_aop_mem: xbl-aop@80700000 {
+		xbl_aop_mem: xbl-aop@80600000 {
 			reg = <0x0 0x80600000 0x0 0x260000>;
 			no-map;
 		};
 
-		slpi_mem: slpi@88c00000 {
-			reg = <0x0 0x88c00000 0x0 0x2f00000>;
+		res_xbl_uefi_log: xbl-uefi-log@80880000 {
+			reg = <0x0 0x80880000 0x0 0x14000>;
 			no-map;
 		};
 
-		adsp_mem: adsp@8bb00000 {
-			reg = <0x0 0x8bb00000 0x0 0x2500000>;
+		/* Exact K40 (alioth) HyperOS 4 vendor_boot memory map:
+		 * removed_region is 0x0af00000 (175 MiB, ending 0x8ba00000),
+		 * 92 MiB larger than upstream sm8250.dtsi! */
+		removed_mem: memory@80b00000 {
+			reg = <0x0 0x80b00000 0x0 0x0af00000>;
 			no-map;
 		};
 
-		spss_mem: spss@8e000000 {
-			reg = <0x0 0x8e000000 0x0 0x100000>;
+		camera_mem: memory@8be00000 {
+			reg = <0x0 0x8be00000 0x0 0x00500000>;
 			no-map;
 		};
 
-		cdsp_secure_heap: cdsp-secure-heap@8e100000 {
-			reg = <0x0 0x8e100000 0x0 0x4600000>;
+		wlan_mem: memory@8c300000 {
+			reg = <0x0 0x8c300000 0x0 0x00100000>;
 			no-map;
+		};
+
+		ipa_fw_mem: memory@8c400000 {
+			reg = <0x0 0x8c400000 0x0 0x00010000>;
+			no-map;
+		};
+
+		ipa_gsi_mem: memory@8c410000 {
+			reg = <0x0 0x8c410000 0x0 0x0000a000>;
+			no-map;
+		};
+
+		gpu_mem: memory@8c41a000 {
+			reg = <0x0 0x8c41a000 0x0 0x00002000>;
+			no-map;
+		};
+
+		npu_mem: memory@8c500000 {
+			reg = <0x0 0x8c500000 0x0 0x00500000>;
+			no-map;
+		};
+
+		video_mem: memory@8ca00000 {
+			reg = <0x0 0x8ca00000 0x0 0x00500000>;
+			no-map;
+		};
+
+		cvp_mem: memory@8cf00000 {
+			reg = <0x0 0x8cf00000 0x0 0x00500000>;
+			no-map;
+		};
+
+		cdsp_mem: memory@8d400000 {
+			reg = <0x0 0x8d400000 0x0 0x01400000>;
+			no-map;
+		};
+
+		slpi_mem: slpi@8e800000 {
+			reg = <0x0 0x8e800000 0x0 0x02f00000>;
+			no-map;
+		};
+
+		adsp_mem: adsp@91700000 {
+			reg = <0x0 0x91700000 0x0 0x02500000>;
+			no-map;
+		};
+
+		spss_mem: spss@93c00000 {
+			reg = <0x0 0x93c00000 0x0 0x00100000>;
+			no-map;
+		};
+
+		cdsp_secure_heap: cdsp-secure-heap@93d00000 {
+			reg = <0x0 0x93d00000 0x0 0x04600000>;
+			no-map;
+		};
+
+		dfps_data_mem: dfps-data@9e300000 {
+			reg = <0x0 0x9e300000 0x0 0x00100000>;
 		};
 
 		/*
