@@ -18,6 +18,7 @@
 #include "pm8150.dtsi"
 #include "pm8150b.dtsi"
 #include "pm8150l.dtsi"
+#include "alioth-dtbo-stubs.dtsi"
 
 /*
  * Delete following upstream (sm8250.dtsi) reserved

@@ -127,6 +127,7 @@ echo "=== Installing alioth Android DTS (/soc + ICE + QSEECOM + DRM + GPU + Touc
 cp "$DTS_DIR/sm8250.dtsi" "$DTS_DIR/sm8250-android-soc.dtsi"
 sed -i 's/^	soc: soc@0 {/	soc: soc {/' "$DTS_DIR/sm8250-android-soc.dtsi"
 sed -i 's/usb_1_dwc3: usb@a600000 {/usb_1_dwc3: dwc3@a600000 {/' "$DTS_DIR/sm8250-android-soc.dtsi"
+cp "$REPO_ROOT/dts/alioth-dtbo-stubs.dtsi" "$DTS_DIR/"
 cp "$REPO_ROOT/dts/sm8250-xiaomi-alioth-ack618.dts" "$DTS_DIR/"
 
 if ! grep -q "sm8250-xiaomi-alioth-ack618.dtb" "$DTS_DIR/Makefile"; then
