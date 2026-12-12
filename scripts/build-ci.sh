@@ -1,0 +1,167 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+SRC="${SRC:?SRC must point to ACK 6.18 kernel tree}"
+OUT="${OUT:-$REPO_ROOT/out-ci}"
+DIST="${DIST:-$REPO_ROOT/dist}"
+DTS_DIR="$SRC/arch/arm64/boot/dts/qcom"
+
+export PATH="/usr/lib/ccache:$PATH"
+export CCACHE_DIR="${CCACHE_DIR:-$HOME/.cache/ccache}"
+export CCACHE_MAXSIZE="4G"
+export CCACHE_BASEDIR="$(dirname "$SRC")"
+export CCACHE_NOHASHDIR=1
+export CCACHE_SLOPPINESS="file_macro,time_macros,include_file_mtime,include_file_ctime"
+ccache -z || true
+
+echo "=== Installing QSEECOM + shmbridge + /dev/ion shim ==="
+SRC="$SRC" bash "$REPO_ROOT/scripts/install-qseecom.sh"
+
+echo "=== Patching UFS legacy UFS_IOCTL_QUERY (0x5388) for librpmb.so ==="
+python3 "$REPO_ROOT/scripts/patch-ufs-ioctl.py" "$SRC/drivers/ufs/core/ufshcd.c"
+
+echo "=== Patching SM8250 DRM/DPU/DSI/GPI/SimpleDRM/UBWC ==="
+python3 "$REPO_ROOT/scripts/gpi-sm8250-ee-offset.py" "$SRC/drivers/dma/qcom/gpi.c"
+python3 "$REPO_ROOT/scripts/patch-dsi-debug.py" "$SRC/drivers/gpu/drm/msm/dsi/dsi_host.c"
+python3 "$REPO_ROOT/scripts/patch-dsi-seamless.py" "$SRC/drivers/gpu/drm/msm/dsi/dsi_manager.c"
+python3 "$REPO_ROOT/scripts/patch-dpu-fastset.py" "$SRC/drivers/gpu/drm/msm/disp/dpu1/dpu_crtc.c"
+python3 "$REPO_ROOT/scripts/patch-dpu-cursor.py" "$SRC/drivers/gpu/drm/msm/disp/dpu1/dpu_kms.c" "$SRC/drivers/gpu/drm/msm/disp/dpu1/dpu_plane.c"
+python3 "$REPO_ROOT/scripts/patch-msm-vma-deadlock.py" "$SRC/drivers/gpu/drm/msm/msm_gem_vma.c"
+python3 "$REPO_ROOT/scripts/patch-simpledrm-abgr.py" "$SRC"
+python3 - "$SRC/drivers/soc/qcom/ubwc_config.c" << 'PYEOF'
+import sys
+from pathlib import Path
+p = Path(sys.argv[1])
+s = p.read_text()
+if '"qcom,kona"' not in s:
+    s = s.replace(
+        '\t{ .compatible = "qcom,sm8250", .data = &sm8250_data, },\n',
+        '\t{ .compatible = "qcom,sm8250", .data = &sm8250_data, },\n\t{ .compatible = "qcom,kona", .data = &sm8250_data, },\n',
+        1,
+    )
+    p.write_text(s)
+    print("Patched ubwc_config.c with qcom,kona -> sm8250_data")
+PYEOF
+
+echo "=== Installing Redmi K40 (alioth) Panel (AMS667XX01), Touch (FT8756 SPI), and shared SM8250 drivers ==="
+cp "$REPO_ROOT/drivers/alioth/panel-samsung-ams667xx01.c" "$SRC/drivers/gpu/drm/panel/"
+cp "$REPO_ROOT/drivers/alioth/ft8756.c" "$SRC/drivers/input/touchscreen/"
+cp "$REPO_ROOT/drivers/alioth/pm8150b-battery.c" "$SRC/drivers/power/supply/"
+cp "$REPO_ROOT/drivers/alioth/qca6390-btpower.c" "$SRC/drivers/bluetooth/"
+cp "$REPO_ROOT/drivers/alioth/aw8697-haptic.c" "$SRC/drivers/input/misc/"
+cp "$REPO_ROOT/drivers/alioth/nq-nci.c" "$SRC/drivers/misc/"
+cp "$REPO_ROOT/drivers/oplus/mm/ashmem_compat.c" "$SRC/drivers/misc/"
+
+python3 "$REPO_ROOT/scripts/patch-fastrpc-compat.py" "$SRC/drivers/misc/fastrpc.c"
+python3 "$REPO_ROOT/scripts/patch-mhi-sdx55.py" "$SRC"
+cp "$REPO_ROOT/drivers/alioth/mhi_satellite.c" "$SRC/drivers/bus/mhi/host/"
+grep -q "mhi_satellite.o" "$SRC/drivers/bus/mhi/host/Makefile" || \
+  echo 'obj-$(CONFIG_MHI_BUS) += mhi_satellite.o' >> "$SRC/drivers/bus/mhi/host/Makefile"
+
+python3 "$REPO_ROOT/scripts/patch-sm8250-cs35l41.py" "$SRC/sound/soc/qcom/sm8250.c"
+python3 "$REPO_ROOT/scripts/patch-q6asm-period.py" "$SRC/sound/soc/qcom/qdsp6/q6asm-dai.c"
+python3 "$REPO_ROOT/scripts/patch-ath11k-regd.py" "$SRC/drivers/net/wireless/ath/ath11k/wmi.c"
+
+echo "=== Applying alioth Tertiary TDM audio patches (if applicable) ==="
+for p in "$REPO_ROOT/patches/alioth/"*.patch; do
+  [ -f "$p" ] || continue
+  if git -C "$SRC" apply --check "$p" 2>/dev/null; then
+    git -C "$SRC" apply "$p"
+    echo "Applied $(basename "$p")"
+  else
+    echo "NOTE: Skipping $(basename "$p") (already applied or context changed)"
+  fi
+done
+
+echo "=== Installing Q6Voice (MVM/CVS/CVP/DAI) for cellular voice calls ==="
+cp "$REPO_ROOT/drivers/q6voice/qcom,q6voice.h" "$SRC/include/dt-bindings/sound/"
+cp "$REPO_ROOT/drivers/q6voice/"q6*.c "$REPO_ROOT/drivers/q6voice/"q6*.h "$SRC/sound/soc/qcom/qdsp6/"
+grep -q "SND_SOC_QDSP6_Q6VOICE" "$SRC/sound/soc/qcom/Kconfig" || cat >> "$SRC/sound/soc/qcom/Kconfig" << 'KCEOF'
+
+config SND_SOC_QDSP6_Q6VOICE_DAI
+	tristate
+
+config SND_SOC_QDSP6_Q6VOICE
+	tristate "QDSP6 Q6Voice audio driver"
+	depends on SND_SOC_QDSP6
+	select SND_SOC_QDSP6_Q6VOICE_DAI
+	help
+	  Support for Qualcomm Q6Voice (MVM/CVS/CVP/DAI) cellular call audio.
+KCEOF
+grep -q "q6voice-dai.o" "$SRC/sound/soc/qcom/qdsp6/Makefile" || cat >> "$SRC/sound/soc/qcom/qdsp6/Makefile" << 'MKEOF'
+obj-$(CONFIG_SND_SOC_QDSP6_Q6VOICE) += q6cvp.o q6cvs.o q6mvm.o q6voice-common.o q6voice.o
+obj-$(CONFIG_SND_SOC_QDSP6_Q6VOICE_DAI) += q6voice-dai.o
+MKEOF
+
+grep -q "panel-samsung-ams667xx01.o" "$SRC/drivers/gpu/drm/panel/Makefile" || \
+  echo 'obj-$(CONFIG_DRM_MIPI_DSI) += panel-samsung-ams667xx01.o' >> "$SRC/drivers/gpu/drm/panel/Makefile"
+grep -q "ft8756.o" "$SRC/drivers/input/touchscreen/Makefile" || \
+  echo 'obj-$(CONFIG_INPUT_TOUCHSCREEN) += ft8756.o' >> "$SRC/drivers/input/touchscreen/Makefile"
+grep -q "pm8150b-battery.o" "$SRC/drivers/power/supply/Makefile" || \
+  echo 'obj-$(CONFIG_POWER_SUPPLY) += pm8150b-battery.o' >> "$SRC/drivers/power/supply/Makefile"
+grep -q "qca6390-btpower.o" "$SRC/drivers/bluetooth/Makefile" || \
+  echo 'obj-$(CONFIG_POWER_SEQUENCING_QCOM_WCN) += qca6390-btpower.o' >> "$SRC/drivers/bluetooth/Makefile"
+grep -q "aw8697-haptic.o" "$SRC/drivers/input/misc/Makefile" || \
+  echo 'obj-$(CONFIG_INPUT_FF_MEMLESS) += aw8697-haptic.o' >> "$SRC/drivers/input/misc/Makefile"
+grep -q "nq-nci.o" "$SRC/drivers/misc/Makefile" || \
+  echo 'obj-y += nq-nci.o' >> "$SRC/drivers/misc/Makefile"
+grep -q "ashmem_compat.o" "$SRC/drivers/misc/Makefile" || \
+  echo 'obj-y += ashmem_compat.o' >> "$SRC/drivers/misc/Makefile"
+
+python3 - "$SRC/drivers/clk/qcom/dispcc-sm8250.c" << 'PYEOF'
+import sys
+from pathlib import Path
+p = Path(sys.argv[1])
+s = p.read_text()
+for clk in ("disp_cc_mdss_byte0_clk_src", "disp_cc_mdss_pclk0_clk_src"):
+    old = f'\t\t.name = "{clk}",\n\t\t.parent_data = disp_cc_parent_data_2,\n\t\t.num_parents = ARRAY_SIZE(disp_cc_parent_data_2),\n\t\t.flags = CLK_SET_RATE_PARENT,'
+    new = f'\t\t.name = "{clk}",\n\t\t.parent_data = disp_cc_parent_data_2,\n\t\t.num_parents = ARRAY_SIZE(disp_cc_parent_data_2),\n\t\t.flags = CLK_SET_RATE_PARENT | CLK_OPS_PARENT_ENABLE,'
+    if old in s:
+        s = s.replace(old, new, 1)
+        print(f"Patched dispcc-sm8250.c: {clk} CLK_OPS_PARENT_ENABLE")
+p.write_text(s)
+PYEOF
+
+echo "=== Installing alioth Android DTS (/soc + ICE + QSEECOM + DRM + GPU + Touch + TDM Audio) ==="
+cp "$DTS_DIR/sm8250.dtsi" "$DTS_DIR/sm8250-android-soc.dtsi"
+sed -i 's/^	soc: soc@0 {/	soc: soc {/' "$DTS_DIR/sm8250-android-soc.dtsi"
+sed -i 's/usb_1_dwc3: usb@a600000 {/usb_1_dwc3: dwc3@a600000 {/' "$DTS_DIR/sm8250-android-soc.dtsi"
+cp "$REPO_ROOT/dts/sm8250-xiaomi-alioth-ack618.dts" "$DTS_DIR/"
+
+if ! grep -q "sm8250-xiaomi-alioth-ack618.dtb" "$DTS_DIR/Makefile"; then
+  echo 'dtb-$(CONFIG_ARCH_QCOM) += sm8250-xiaomi-alioth-ack618.dtb' >> "$DTS_DIR/Makefile"
+fi
+
+echo "=== Configuring ACK 6.18 (gki_defconfig + alioth-ack618.fragment) ==="
+mkdir -p "$OUT" "$DIST"
+make -C "$SRC" O="$OUT" ARCH=arm64 LLVM=1 LLVM_IAS=1 gki_defconfig
+"$SRC/scripts/kconfig/merge_config.sh" -m -O "$OUT" "$OUT/.config" "$REPO_ROOT/alioth-ack618.fragment"
+make -C "$SRC" O="$OUT" ARCH=arm64 LLVM=1 LLVM_IAS=1 olddefconfig
+
+echo "=== Verifying key configs are built-in (=y) ==="
+for sym in CONFIG_RFKILL CONFIG_QRTR CONFIG_QRTR_SMD CONFIG_QRTR_MHI CONFIG_QCOM_IPCC CONFIG_PCI_PWRCTRL_PWRSEQ CONFIG_ATH11K_PCI CONFIG_BT_HCIUART CONFIG_RPMSG_QCOM_GLINK_SMEM CONFIG_PINCTRL_LPASS_LPI CONFIG_PINCTRL_SM8250_LPASS_LPI CONFIG_SND_SOC_QDSP6_Q6VOICE CONFIG_SND_SOC_QDSP6_Q6VOICE_DAI CONFIG_EROFS_FS CONFIG_F2FS_FS CONFIG_QCOM_INLINE_CRYPTO_ENGINE; do
+  if ! grep -q "^${sym}=y$" "$OUT/.config"; then
+    echo "ERROR: ${sym} is NOT =y in .config! Got: $(grep "^${sym}=" "$OUT/.config" || echo unset)"
+    exit 1
+  fi
+done
+
+echo "=== Building DTB (with -@ for __symbols__ so ABL dtbo applies) ==="
+make -C "$SRC" O="$OUT" ARCH=arm64 LLVM=1 LLVM_IAS=1 DTC_FLAGS="-@" \
+  qcom/sm8250-xiaomi-alioth-ack618.dtb
+
+cp "$OUT/arch/arm64/boot/dts/qcom/sm8250-xiaomi-alioth-ack618.dtb" "$DIST/"
+cp "$OUT/.config" "$DIST/effective.config"
+
+if [ "${DTB_ONLY:-0}" != "1" ]; then
+  echo "=== Building Image.gz + in-tree modules (-j$(nproc)) ==="
+  make -C "$SRC" O="$OUT" ARCH=arm64 LLVM=1 LLVM_IAS=1 \
+    CC="ccache clang" HOSTCC="ccache clang" \
+    -j"$(nproc)" Image.gz modules
+  cp "$OUT/arch/arm64/boot/Image.gz" "$DIST/Image.gz"
+  [ -f "$OUT/Module.symvers" ] && cp "$OUT/Module.symvers" "$DIST/Module.symvers"
+fi
+
+ccache -s || true
+ls -lh "$DIST"

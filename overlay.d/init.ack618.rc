@@ -1,0 +1,67 @@
+# Redmi K40 (alioth / SM8250-AC) ACK 6.18 init overlay for HyperOS 4
+
+on early-init
+    write /proc/sys/vm/max_map_count 1048576
+    write /proc/sys/kernel/threads-max 131072
+    chmod 0644 /debug_ramdisk/hwc3-drm.xml
+    chmod 0644 /debug_ramdisk/empty-manifest.xml
+    chmod 0644 /debug_ramdisk/sound_trigger.primary.kona.so
+    mount none /debug_ramdisk/hwc3-drm.xml /vendor/etc/vintf/manifest/vendor.qti.hardware.display.composer-service.xml bind
+    mount none /debug_ramdisk/empty-manifest.xml /vendor/etc/vintf/manifest/android.hardware.thermal@2.0-service.qti.xml bind
+    setprop sys.use_memfd false
+    setprop vendor.gralloc.disable_ubwc 1
+    setprop debug.gralloc.gfx_ubwc_disable 1
+    setprop service.sf.prime_shader_cache 0
+    export TU_DEBUG unaligned_store
+    setprop debug.renderengine.backend skiavkthreaded
+    setprop debug.hwui.renderer skiavk
+    setprop persist.graphics.egl angle
+    setprop debug.angle.backend vulkan
+    setprop persist.bluetooth.a2dp_offload.disabled true
+    setprop vendor.usb.use_ffs_mtp 1
+    setprop wifi.direct.interface p2p-dev-wlan0
+
+on post-fs-data
+    exec - root root -- /system/bin/sh /debug_ramdisk/ack618-setup.sh
+
+on device-added-/dev/adsprpc-smd
+    symlink /dev/adsprpc-smd /dev/sdsprpc-smd
+
+on property:sys.use_memfd=true
+    setprop sys.use_memfd false
+
+on property:sys.boot_completed=1
+    write /sys/kernel/mm/lru_gen/enabled y
+    write /dev/cpuctl/top-app/cpu.uclamp.latency_sensitive 1
+    write /dev/cpuctl/top-app/cpu.uclamp.min 25
+    write /dev/cpuctl/foreground/cpu.uclamp.latency_sensitive 1
+    write /dev/cpuctl/background/cpu.uclamp.max 50
+    exec - root root -- /system/bin/sh -c "[ -c /dev/adsprpc-smd ] && ln -sf /dev/adsprpc-smd /dev/sdsprpc-smd; tinymix 'LCV DSP1 Preload Switch' 1; tinymix 'RCV DSP1 Preload Switch' 1; tinymix 'LCV PCM Source' 'DSP'; tinymix 'RCV PCM Source' 'DSP'; tinymix 'LCV Digital PCM Volume' 817; tinymix 'RCV Digital PCM Volume' 817; tinymix 'LCV Analog PCM Volume' 12; tinymix 'RCV Analog PCM Volume' 12"
+
+# Register IVibrator/vibratorfeature alongside IVibrator/default so HyperOS
+# VibratorManagerService unblocks natively on AW8697.
+service ack618_vibratorfeature /vendor/bin/hw/vibrator-service
+    class hal
+    user system
+    group system
+    setenv VIBRATOR_SERVICE_NAME android.hardware.vibrator.IVibrator/vibratorfeature
+
+# Keep UBWC + GMEM enabled globally for apps/games, and force sysmem in
+# SurfaceFlinger only to bypass GMEM CCU tile load/store faults on Turnip.
+service surfaceflinger /system/bin/surfaceflinger
+    class core animation
+    user system
+    group graphics drmrpc readproc system
+    capabilities SYS_NICE
+    setenv TU_DEBUG sysmem
+    onrestart restart --only-if-running zygote
+    task_profiles HighPerformance
+
+on property:init.svc.vendor.dataqti=running
+    stop vendor.dataqti
+
+on property:init.svc.loc_sys_service=running
+    stop loc_sys_service
+
+on property:init.svc.vendor.displayfeature-hal-1-0=running
+    stop vendor.displayfeature-hal-1-0
