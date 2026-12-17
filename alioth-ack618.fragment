@@ -330,9 +330,32 @@ CONFIG_REGULATOR_QCOM_PM8008=y
 CONFIG_BATTERY_QCOM_BATTMGR=y
 
 # --- Linker & out-of-tree driver stability (avoid lld GOT/PLT & kCFI traps with LTO_NONE) ---
-CONFIG_CFI=n
-CONFIG_CFI_CLANG=n
-CONFIG_RANDOMIZE_BASE=n
-CONFIG_RELOCATABLE=n
 CONFIG_REGMAP_SPI=y
 CONFIG_DRM_PANEL=y
+
+# === v5.0 Bring-up & lld Link Fixes (verified against K30 Pro lmi-6.18) ===
+# Fix ld.lld GOT/PLT error under LTO_NONE by disabling CFI only, while KEEPING RELOCATABLE=y!
+# CONFIG_CFI is not set
+# CONFIG_CFI_CLANG is not set
+CONFIG_RELOCATABLE=y
+CONFIG_RANDOMIZE_BASE=y
+
+# Use bootloader cmdline cleanly (no gki_defconfig console=ttynull / kvm-arm.mode=protected / bootconfig)
+CONFIG_CMDLINE="earlycon console=ttyMSM0,115200n8 loglevel=7"
+CONFIG_CMDLINE_FROM_BOOTLOADER=y
+# CONFIG_CMDLINE_EXTEND is not set
+# CONFIG_CMDLINE_FORCE is not set
+
+# SM8250 HyperOS / Android 17 bring-up alignment from lmi-6.18
+# CONFIG_KVM is not set
+# CONFIG_GUNYAH is not set
+# CONFIG_ARM_QCOM_CPUFREQ_HW is not set
+# CONFIG_QCOM_CPR is not set
+# CONFIG_QCOM_QSEECOM is not set
+CONFIG_QCOM_TZMEM_MODE_SHMBRIDGE=y
+CONFIG_MEMCG=y
+CONFIG_MEMCG_V1=y
+CONFIG_FW_LOADER_USER_HELPER=y
+# CONFIG_FW_LOADER_USER_HELPER_FALLBACK is not set
+CONFIG_SECURITY_SELINUX_DEVELOP=y
+CONFIG_PANIC_TIMEOUT=0
