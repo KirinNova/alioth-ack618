@@ -48,7 +48,7 @@
 
 	/* required for bootloader to select correct board */
 	qcom,msm-id = <QCOM_ID_SM8250 0x20001>; /* SM8250 v2.1 */
-	qcom,board-id = <44 0>;
+	qcom,board-id = <0 0>; /* Matches stock K40 vendor_boot base DTB */
 
 	aliases {
 		serial0 = &uart6;
@@ -1785,4 +1785,17 @@
 	mode-recovery = <0x1>;
 	mode-bootloader = <0x2>;
 	mode-rtc = <0x3>;
+};
+
+/* Disable TrustZone XPU-locked crypto/DMA/RNG nodes (matches lmi-6.18 SM8250 fix) */
+&crypto {
+	status = "disabled";
+};
+
+&cryptobam {
+	status = "disabled";
+};
+
+&rng {
+	status = "disabled";
 };

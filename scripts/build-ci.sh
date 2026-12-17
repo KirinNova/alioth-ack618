@@ -153,6 +153,16 @@ echo "=== Building DTB (with -@ for __symbols__ so ABL dtbo applies) ==="
 make -C "$SRC" O="$OUT" ARCH=arm64 LLVM=1 LLVM_IAS=1 DTC_FLAGS="-@" \
   qcom/sm8250-xiaomi-alioth-ack618.dtb qcom/sm8250-xiaomi-alioth-ack618-console.dtb
 
+
+echo "=== Redirecting 9 colliding DTBO target symbols into disabled /dtbo-stubs ==="
+for dtb in \
+  "$OUT/arch/arm64/boot/dts/qcom/sm8250-xiaomi-alioth-ack618.dtb" \
+  "$OUT/arch/arm64/boot/dts/qcom/sm8250-xiaomi-alioth-ack618-console.dtb"; do
+  for sym in mdss_mdp pcie1 sdhc_2 soc spmi_bus tlmm xbl_aop_mem sde_dsi_active ts_active; do
+    fdtput -t s "$dtb" /__symbols__ "$sym" "/dtbo-stubs/shadow-${sym}"
+  done
+done
+
 cp "$OUT/arch/arm64/boot/dts/qcom/sm8250-xiaomi-alioth-ack618.dtb" "$DIST/"
 cp "$OUT/arch/arm64/boot/dts/qcom/sm8250-xiaomi-alioth-ack618-console.dtb" "$DIST/"
 cp "$OUT/.config" "$DIST/effective.config"

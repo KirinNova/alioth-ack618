@@ -11,6 +11,7 @@
 
 / {
 	dtbo_stubs: dtbo-stubs {
+		status = "disabled";
 		#address-cells = <1>;
 		#size-cells = <0>;
 		BOB: stub-0 { reg = <0>; };
@@ -234,5 +235,14 @@
 		wdog: stub-218 { reg = <218>; };
 		wil6210: stub-219 { reg = <219>; };
 		wlan: stub-220 { reg = <220>; };
+		alioth_shadow_mdss_mdp: shadow-mdss_mdp { reg = <1000>; };
+		alioth_shadow_pcie1: shadow-pcie1 { reg = <1001>; };
+		alioth_shadow_sdhc_2: shadow-sdhc_2 { reg = <1002>; };
+		alioth_shadow_soc: shadow-soc { reg = <1003>; };
+		alioth_shadow_spmi_bus: shadow-spmi_bus { reg = <1004>; };
+		alioth_shadow_tlmm: shadow-tlmm { reg = <1005>; };
+		alioth_shadow_xbl_aop_mem: shadow-xbl_aop_mem { reg = <1006>; };
+		alioth_shadow_sde_dsi_active: shadow-sde_dsi_active { reg = <1007>; };
+		alioth_shadow_ts_active: shadow-ts_active { reg = <1008>; };
 	};
 };
