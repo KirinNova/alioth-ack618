@@ -11,9 +11,11 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y \
-            meson ninja-build pkg-config ccache \
+            ninja-build pkg-config ccache python3-pip \
             python3-mako python3-yaml patchelf \
             bison flex glslang-tools
+          python3 -m pip install --break-system-packages --upgrade "meson>=1.7.0"
+          meson --version
 
       - name: Clone Mesa and libdrm (shallow)
         run: |

@@ -59,48 +59,50 @@ chmod 0755 /data/vendor/display "$STAGE"
 chown system:graphics "$STAGE" 2>/dev/null || true
 
 # 1. Bind VINTF manifests (HWC3-DRM + disable conflicting QTI thermal@2.0)
-if [ -f "$MODDIR/files/hwc3-drm.xml" ]; then
+if [ -f "$MODDIR/files/hwc3-drm.xml" ] && \
+   ! grep -q " /vendor/etc/vintf/manifest/vendor.qti.hardware.display.composer-service.xml " /proc/mounts 2>/dev/null; then
     cp -f "$MODDIR/files/hwc3-drm.xml" "$STAGE/hwc3-drm.xml"
     chmod 0644 "$STAGE/hwc3-drm.xml"
     chcon u:object_r:vendor_configs_file:s0 "$STAGE/hwc3-drm.xml" 2>/dev/null || true
-    if ! grep -q " /vendor/etc/vintf/manifest/vendor.qti.hardware.display.composer-service.xml " /proc/mounts 2>/dev/null; then
-        mount --bind "$STAGE/hwc3-drm.xml" /vendor/etc/vintf/manifest/vendor.qti.hardware.display.composer-service.xml 2>>"$LOG"
-    fi
+    mount --bind "$STAGE/hwc3-drm.xml" /vendor/etc/vintf/manifest/vendor.qti.hardware.display.composer-service.xml 2>>"$LOG"
 fi
-if [ -f "$MODDIR/files/empty-manifest.xml" ]; then
+if [ -f "$MODDIR/files/empty-manifest.xml" ] && \
+   [ -f /vendor/etc/vintf/manifest/android.hardware.thermal@2.0-service.qti.xml ] && \
+   ! grep -q " /vendor/etc/vintf/manifest/android.hardware.thermal@2.0-service.qti.xml " /proc/mounts 2>/dev/null; then
     cp -f "$MODDIR/files/empty-manifest.xml" "$STAGE/empty-manifest.xml"
     chmod 0644 "$STAGE/empty-manifest.xml"
     chcon u:object_r:vendor_configs_file:s0 "$STAGE/empty-manifest.xml" 2>/dev/null || true
-    if [ -f /vendor/etc/vintf/manifest/android.hardware.thermal@2.0-service.qti.xml ] && \
-       ! grep -q " /vendor/etc/vintf/manifest/android.hardware.thermal@2.0-service.qti.xml " /proc/mounts 2>/dev/null; then
-        mount --bind "$STAGE/empty-manifest.xml" /vendor/etc/vintf/manifest/android.hardware.thermal@2.0-service.qti.xml 2>>"$LOG"
-    fi
+    mount --bind "$STAGE/empty-manifest.xml" /vendor/etc/vintf/manifest/android.hardware.thermal@2.0-service.qti.xml 2>>"$LOG"
 fi
 
-# 2. Deploy HWC3-DRM binary & wrapper
+# 2. Deploy HWC3-DRM binary & wrapper (skip copy if already bind-mounted to avoid ETXTBSY)
 if [ -f "$MODDIR/files/android.hardware.composer.hwc3-service.drm" ]; then
-    cp -f "$MODDIR/files/android.hardware.composer.hwc3-service.drm" "$STAGE/hwc3-drm"
-    cp -f "$MODDIR/files/run-hwc3.sh" "$STAGE/run-hwc3.sh"
-    chmod 0755 "$STAGE/hwc3-drm" "$STAGE/run-hwc3.sh"
-    chown system:graphics "$STAGE/hwc3-drm" "$STAGE/run-hwc3.sh" 2>/dev/null || true
-    chcon u:object_r:hal_graphics_composer_default_exec:s0 "$STAGE/hwc3-drm" "$STAGE/run-hwc3.sh" 2>/dev/null || true
     if ! grep -q " /vendor/bin/hw/vendor.qti.hardware.display.composer-service " /proc/mounts 2>/dev/null; then
+        cp -f "$MODDIR/files/android.hardware.composer.hwc3-service.drm" "$STAGE/hwc3-drm"
+        cp -f "$MODDIR/files/run-hwc3.sh" "$STAGE/run-hwc3.sh"
+        chmod 0755 "$STAGE/hwc3-drm" "$STAGE/run-hwc3.sh"
+        chown system:graphics "$STAGE/hwc3-drm" "$STAGE/run-hwc3.sh" 2>/dev/null || true
+        chcon u:object_r:hal_graphics_composer_default_exec:s0 "$STAGE/hwc3-drm" "$STAGE/run-hwc3.sh" 2>/dev/null || true
         mount --bind "$STAGE/run-hwc3.sh" /vendor/bin/hw/vendor.qti.hardware.display.composer-service 2>>"$LOG"
+        echo "Deployed HWC3-DRM binary + run-hwc3.sh" >> "$LOG"
+    else
+        echo "HWC3-DRM already bind-mounted; skipped" >> "$LOG"
     fi
-    echo "Deployed HWC3-DRM binary + run-hwc3.sh" >> "$LOG"
 else
     echo "ERROR: $MODDIR/files/android.hardware.composer.hwc3-service.drm missing!" >> "$LOG"
 fi
 
-# 3. Deploy Mesa Turnip Vulkan ICD (built with -Dfreedreno-kmds=msm)
+# 3. Deploy Mesa Turnip Vulkan ICD (skip copy if already bind-mounted to avoid SIGBUS)
 if [ -f "$MODDIR/files/vulkan.freedreno.so" ]; then
-    cp -f "$MODDIR/files/vulkan.freedreno.so" "$STAGE/vulkan.freedreno.so"
-    chmod 0644 "$STAGE/vulkan.freedreno.so"
-    chcon u:object_r:same_process_hal_file:s0 "$STAGE/vulkan.freedreno.so" 2>/dev/null || true
     if ! grep -q " /vendor/lib64/hw/vulkan.adreno.so " /proc/mounts 2>/dev/null; then
+        cp -f "$MODDIR/files/vulkan.freedreno.so" "$STAGE/vulkan.freedreno.so"
+        chmod 0644 "$STAGE/vulkan.freedreno.so"
+        chcon u:object_r:same_process_hal_file:s0 "$STAGE/vulkan.freedreno.so" 2>/dev/null || true
         mount --bind "$STAGE/vulkan.freedreno.so" /vendor/lib64/hw/vulkan.adreno.so 2>>"$LOG"
+        echo "Deployed Mesa Turnip (MSM DRM) -> /vendor/lib64/hw/vulkan.adreno.so" >> "$LOG"
+    else
+        echo "Turnip Vulkan ICD already bind-mounted; skipped" >> "$LOG"
     fi
-    echo "Deployed Mesa Turnip (MSM DRM) -> /vendor/lib64/hw/vulkan.adreno.so" >> "$LOG"
 else
     echo "ERROR: $MODDIR/files/vulkan.freedreno.so missing!" >> "$LOG"
 fi

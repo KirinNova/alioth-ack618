@@ -359,6 +359,8 @@ static struct gpio_desc *goodix_get_dt_gpio(struct device *dev, const char *lega
 
 	if (dev->of_node && legacy_prop) {
 		gpio = of_get_named_gpio(dev->of_node, legacy_prop, 0);
+		if (gpio == -EPROBE_DEFER)
+			return ERR_PTR(gpio);
 		if (gpio_is_valid(gpio)) {
 			if (devm_gpio_request_one(dev, gpio, req_flags, legacy_prop) == 0)
 				return gpio_to_desc(gpio);

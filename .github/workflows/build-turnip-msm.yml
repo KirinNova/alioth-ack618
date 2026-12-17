@@ -26,68 +26,118 @@ jobs:
       - name: Install build dependencies (Meson >= 1.7.0)
         run: |
           sudo apt-get update
-          sudo apt-get install -y ninja-build python3-pip python3-mako python3-yaml glslang-tools bison flex pkg-config cmake zip unzip curl git
+          sudo apt-get install -y ninja-build python3-pip python3-mako python3-yaml glslang-tools bison flex pkg-config cmake patchelf zip unzip curl git
           python3 -m pip install --break-system-packages --upgrade "meson>=1.7.0"
           meson --version
 
       - name: Setup Android NDK
         run: |
           NDK_VER="r27c"
-          curl -L -o ndk.zip "https://dl.google.com/android/repository/android-ndk-${NDK_VER}-linux.zip"
+          curl -fL -o ndk.zip "https://dl.google.com/android/repository/android-ndk-${NDK_VER}-linux.zip"
           unzip -q ndk.zip -d /tmp
-          echo "ANDROID_NDK_HOME=/tmp/android-ndk-${NDK_VER}" >> $GITHUB_ENV
+          echo "ANDROID_NDK_HOME=/tmp/android-ndk-${NDK_VER}" >> "$GITHUB_ENV"
 
       - name: Cross-compile libdrm (static) for Android ARM64
         run: |
           API="${{ inputs.android_api || '34' }}"
           TC="${ANDROID_NDK_HOME}/toolchains/llvm/prebuilt/linux-x86_64/bin"
-          mkdir -p /tmp/android-sysroot
+          NDK_SYS="${ANDROID_NDK_HOME}/toolchains/llvm/prebuilt/linux-x86_64/sysroot"
+          PREFIX="/tmp/android-sysroot"
+          mkdir -p "$PREFIX"
+
+          cat > /tmp/pkg-config-android.sh << EOF
+          #!/bin/sh
+          export PKG_CONFIG_LIBDIR="${PREFIX}/lib/pkgconfig:${PREFIX}/share/pkgconfig"
+          export PKG_CONFIG_SYSROOT_DIR="/"
+          exec /usr/bin/pkg-config "\$@"
+          EOF
+          chmod +x /tmp/pkg-config-android.sh
+
           cat > /tmp/android-arm64.txt << CROSS
           [binaries]
           ar = '${TC}/llvm-ar'
-          c = ['${TC}/aarch64-linux-android${API}-clang', '--target=aarch64-linux-android${API}']
-          cpp = ['${TC}/aarch64-linux-android${API}-clang++', '--target=aarch64-linux-android${API}', '-fno-exceptions', '-fno-unwind-tables', '-fno-asynchronous-unwind-tables', '--start-no-unused-arguments', '-static-libstdc++', '--end-no-unused-arguments']
+          c = ['${TC}/aarch64-linux-android${API}-clang', '--sysroot=${NDK_SYS}']
+          cpp = ['${TC}/aarch64-linux-android${API}-clang++', '--sysroot=${NDK_SYS}', '-fno-exceptions', '-fno-unwind-tables', '-fno-asynchronous-unwind-tables']
           c_ld = 'lld'
           cpp_ld = 'lld'
           strip = '${TC}/llvm-strip'
-          pkg-config = ['env', 'PKG_CONFIG_LIBDIR=/tmp/android-sysroot/lib/pkgconfig', '/usr/bin/pkg-config']
+          pkg-config = '/tmp/pkg-config-android.sh'
 
           [host_machine]
           system = 'android'
           cpu_family = 'aarch64'
           cpu = 'armv8'
           endian = 'little'
+
+          [built-in options]
+          c_link_args = ['-static-libstdc++']
+          cpp_link_args = ['-static-libstdc++']
           CROSS
 
           git clone --depth=1 https://gitlab.freedesktop.org/mesa/drm.git /tmp/libdrm
           meson setup /tmp/libdrm-build /tmp/libdrm \
             --cross-file /tmp/android-arm64.txt \
-            --prefix=/tmp/android-sysroot \
+            --prefix="$PREFIX" \
             --libdir=lib \
             -Dbuildtype=release \
             -Ddefault_library=static \
-            -Dintel=disabled \
-            -Dradeon=disabled \
-            -Damdgpu=disabled \
-            -Dnouveau=disabled \
-            -Dvmwgfx=disabled \
-            -Domap=disabled \
-            -Dexynos=disabled \
-            -Dfreedreno=disabled \
-            -Dtegra=disabled \
-            -Dvc4=disabled \
-            -Detnaviv=disabled \
-            -Dcairo-tests=disabled \
-            -Dman-pages=disabled \
-            -Dvalgrind=disabled \
+            -Dauto_features=disabled \
             -Dtests=false \
             -Dinstall-test-programs=false \
             -Dudev=false
-          ninja -C /tmp/libdrm-build install
+          ninja -C /tmp/libdrm-build -j"$(nproc)" install
 
-      - name: Clone Mesa
+      - name: Clone & patch Mesa (QCOM YUV + YV12 chroma stride)
         run: |
           git clone --depth=1 --branch "${{ inputs.mesa_ref || 'main' }}" https://gitlab.freedesktop.org/mesa/mesa.git /tmp/mesa
+          python3 - << 'PYEOF'
+          from pathlib import Path
+
+          # 1. Recognize QCOM vendor NV12/UBWC formats (0x7FA30C04..0x7FA30C07) and YV12 YCbCr
+          p = Path("/tmp/mesa/src/util/u_gralloc/u_gralloc_internal.c")
+          if p.exists():
+              s = p.read_text()
+              old = "   {HAL_PIXEL_FORMAT_YV12, YCrCb, 1, DRM_FORMAT_YVU420},\n"
+              new = (
+                  "   {HAL_PIXEL_FORMAT_YV12, YCrCb, 1, DRM_FORMAT_YVU420},\n"
+                  "   {HAL_PIXEL_FORMAT_YV12, YCbCr, 1, DRM_FORMAT_YUV420},\n"
+                  "   {0x7FA30C04, YCbCr, 2, DRM_FORMAT_NV12},\n"
+                  "   {0x7FA30C05, YCbCr, 2, DRM_FORMAT_NV12},\n"
+                  "   {0x7FA30C06, YCbCr, 2, DRM_FORMAT_NV12},\n"
+                  "   {0x7FA30C07, YCbCr, 2, DRM_FORMAT_NV12},\n"
+              )
+              if old in s and "0x7FA30C04" not in s:
+                  p.write_text(s.replace(old, new, 1))
+                  print("Patched u_gralloc_internal.c for QCOM YUV formats")
+
+          # 2. Do not hard-fail linear explicit_layout on 16-byte-aligned YV12 chroma pitch
+          p2 = Path("/tmp/mesa/src/freedreno/fdl/fd6_layout.c")
+          if p2.exists():
+              s2 = p2.read_text()
+              old2 = (
+                  "   if (explicit_layout) {\n"
+                  "      offset = explicit_layout->offset;\n"
+                  "      layout->pitch0 = explicit_layout->pitch;\n"
+                  "      if (align(layout->pitch0, 1 << layout->pitchalign) != layout->pitch0)\n"
+                  "         return false;\n"
+                  "   }\n"
+              )
+              new2 = (
+                  "   if (explicit_layout) {\n"
+                  "      offset = explicit_layout->offset;\n"
+                  "      layout->pitch0 = explicit_layout->pitch;\n"
+                  "      if (align(layout->pitch0, 1 << layout->pitchalign) != layout->pitch0) {\n"
+                  "         if (layout->tile_mode == TILE6_LINEAR)\n"
+                  "            layout->pitch0 = align(layout->pitch0, 1 << layout->pitchalign);\n"
+                  "         else\n"
+                  "            return false;\n"
+                  "      }\n"
+                  "   }\n"
+              )
+              if old2 in s2:
+                  p2.write_text(s2.replace(old2, new2, 1))
+                  print("Patched fd6_layout.c for linear YV12 chroma pitch")
+          PYEOF
 
       - name: Configure and build Mesa Turnip (freedreno-kmds=msm)
         run: |
@@ -104,20 +154,20 @@ jobs:
             -Dvulkan-drivers=freedreno \
             -Dfreedreno-kmds=msm \
             -Degl=disabled \
-            -Dgles1=disabled \
-            -Dgles2=disabled \
             -Dglx=disabled \
             -Dllvm=disabled \
-            -Dshared-glapi=disabled \
-            -Db_lto=true
+            -Dzstd=disabled \
+            -Dwerror=false
 
-          ninja -C /tmp/mesa-build src/freedreno/vulkan/libvulkan_freedreno.so
+          ninja -C /tmp/mesa-build -j"$(nproc)" src/freedreno/vulkan/libvulkan_freedreno.so
 
           echo "=== Verify MSM DRM backend (before strip) ==="
           strings /tmp/mesa-build/src/freedreno/vulkan/libvulkan_freedreno.so | grep -E "tu_knl_drm_msm|msm_drm|/dev/dri/" | head -n 10 || true
 
           "${TC}/llvm-strip" -s /tmp/mesa-build/src/freedreno/vulkan/libvulkan_freedreno.so
           cp /tmp/mesa-build/src/freedreno/vulkan/libvulkan_freedreno.so magisk-gfx-module/files/vulkan.freedreno.so
+          patchelf --set-soname vulkan.freedreno.so magisk-gfx-module/files/vulkan.freedreno.so
+          ls -lh magisk-gfx-module/files/vulkan.freedreno.so
 
       - name: Fetch optional HWC3-DRM binary
         if: ${{ inputs.hwc3_url != '' }}
@@ -137,4 +187,3 @@ jobs:
           path: |
             alioth_ack618_gfx.zip
             magisk-gfx-module/files/vulkan.freedreno.so
-

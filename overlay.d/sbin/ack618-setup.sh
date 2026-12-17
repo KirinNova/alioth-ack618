@@ -116,11 +116,11 @@ fi
 # Stage Adreno a650 GPU, QCA6390 Wi-Fi/BT, and SDX55M 5G modem firmware
 mkdir -p /data/vendor/firmware/update/qca /data/vendor/firmware/update/ath11k/QCA6390/hw2.0 /data/vendor/firmware/update/qcom
 [ -d /vendor/firmware_mnt/image/sdx55m ] && ln -sfn /vendor/firmware_mnt/image/sdx55m /data/vendor/firmware/update/qcom/sdx55m
-for f in /vendor/firmware/a650_zap.*; do
-  [ -f "$f" ] && cp -f "$f" "/data/vendor/firmware/update/$(basename "$f")" && chmod 0644 "/data/vendor/firmware/update/$(basename "$f")"
-done
-for f in /vendor/firmware/qcom/a650_*; do
-  [ -f "$f" ] && cp -f "$f" "/data/vendor/firmware/update/qcom/$(basename "$f")" && chmod 0644 "/data/vendor/firmware/update/qcom/$(basename "$f")"
+for f in /vendor/firmware/a650_* /vendor/firmware/qcom/a650_* /vendor/firmware_mnt/image/a650_*; do
+  [ -f "$f" ] || continue
+  base=$(basename "$f")
+  cp -f "$f" "/data/vendor/firmware/update/$base" && chmod 0644 "/data/vendor/firmware/update/$base"
+  cp -f "$f" "/data/vendor/firmware/update/qcom/$base" && chmod 0644 "/data/vendor/firmware/update/qcom/$base"
 done
 for f in /vendor/firmware/ath11k/QCA6390/hw2.0/*; do
   [ -f "$f" ] && cp -f "$f" "/data/vendor/firmware/update/ath11k/QCA6390/hw2.0/$(basename "$f")" && chmod 0644 "/data/vendor/firmware/update/ath11k/QCA6390/hw2.0/$(basename "$f")"

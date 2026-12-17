@@ -200,7 +200,6 @@ static int ft8756_spi_read(void *context, const void *reg_buf, size_t reg_size, 
 		return -ENOMEM;
 	}
 	u32 dp = 0;
-	u16 crc = 0xFFFF;
 
 	txBuf[txlen++] = ((u8*)reg_buf)[0];
 	txBuf[txlen++] = READ_CMD;
@@ -237,6 +236,8 @@ static int ft8756_spi_read(void *context, const void *reg_buf, size_t reg_size, 
 		if ((rxBuf[3] & 0xA0) == 0) {
 			memcpy(val_buf, &rxBuf[dp], val_size);
 			if(txBuf[1] & DATA_CRC_EN) {
+				u16 crc = 0xFFFF;
+
 				for(j = 0; j < (txlen - dp - 2); j++) {
 					crc ^= rxBuf[dp + j];
 					for(u8 k = 0; k < 8; k++)
@@ -245,10 +246,12 @@ static int ft8756_spi_read(void *context, const void *reg_buf, size_t reg_size, 
 				u16 crc_read = (u16) (rxBuf[txlen - 1] << 8) + rxBuf[txlen - 2];
 				if (crc != crc_read) {
 					dev_err(dev, "crc error: 0x%02x expected, got 0x%02x", crc, crc_read);
+					ret = -EIO;
 					usleep_range(CS_HIGH_DELAY, CS_HIGH_DELAY + 100);
 					continue;
 				}
 			}
+			ret = 0;
 			break;
 		} else {
 			dev_err(dev, "Failed to read data status: 0x%X", rxBuf[3]);
