@@ -337,11 +337,11 @@ CONFIG_REGMAP_SPI=y
 CONFIG_DRM_PANEL=y
 
 # === v5.0 Bring-up & lld Link Fixes (verified against K30 Pro lmi-6.18) ===
-# Fix ld.lld GOT/PLT error under LTO_NONE by disabling CFI only, while KEEPING RELOCATABLE=y!
+# Fix ld.lld GOT/PLT error: LTO_NONE + CFI off; non-relocatable image is what links cleanly here.
 # CONFIG_CFI is not set
 # CONFIG_CFI_CLANG is not set
-CONFIG_RELOCATABLE=y
-CONFIG_RANDOMIZE_BASE=y
+# CONFIG_RELOCATABLE is not set
+# CONFIG_RANDOMIZE_BASE is not set
 
 # Use bootloader cmdline cleanly (no gki_defconfig console=ttynull / kvm-arm.mode=protected / bootconfig)
 CONFIG_CMDLINE="earlycon console=ttyMSM0,115200n8 loglevel=7"
