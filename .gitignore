@@ -10,3 +10,7 @@ build-phase1.sh
 *.gz
 *.log
 .DS_Store
+
+# Python bytecode
+__pycache__/
+*.pyc

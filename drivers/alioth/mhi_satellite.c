@@ -302,6 +302,7 @@ static void mhi_sat_dump_chan_pkts(const char *tag, void __iomem *rbase_va,
 	}
 }
 
+void mhi_sat_dump_rings(void);
 void mhi_sat_dump_rings(void)
 {
 	void __iomem *base, *buf_va = NULL;
@@ -368,6 +369,7 @@ void mhi_sat_dump_rings(void)
 }
 EXPORT_SYMBOL_GPL(mhi_sat_dump_rings);
 
+struct device *mhi_sat_get_pcie_dev(void);
 struct device *mhi_sat_get_pcie_dev(void)
 {
 	return READ_ONCE(mhi_sat_adsp_pcie_dev);

@@ -6,11 +6,13 @@ on:
       ack_branch:
         description: 'AOSP ACK 6.18 branch'
         required: false
-        default: 'android17-6.18-lts'
+        default: 'android17-6.18'
       dtb_only:
         description: 'Build DTBs only (~1 min)'
         type: boolean
         default: false
+  push:
+    branches: [main]
 
 jobs:
   build:
@@ -27,16 +29,34 @@ jobs:
           sudo apt-get install -y \
             bc bison flex libssl-dev libelf-dev dwarves \
             cpio xz-utils lz4 zstd kmod ccache python3 \
-            clang lld llvm device-tree-compiler rsync
+            device-tree-compiler rsync curl ca-certificates
+
+      - name: Cache AOSP Clang r596125 (lmi-6.18 verified toolchain)
+        id: cache-clang
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/clang-r596125
+          key: aosp-clang-r596125-v1
+
+      - name: Download AOSP Clang r596125
+        if: steps.cache-clang.outputs.cache-hit != 'true'
+        run: |
+          mkdir -p "$RUNNER_TEMP/clang-r596125"
+          curl -fL --retry 3 --retry-delay 3 \
+            "https://android.googlesource.com/platform/prebuilts/clang/host/linux-x86/+archive/4a7d0a5e443c27d8f68fbd46abfab464e1355a69/clang-r596125.tar.gz" \
+            -o "$RUNNER_TEMP/clang-r596125.tar.gz"
+          tar -xzf "$RUNNER_TEMP/clang-r596125.tar.gz" -C "$RUNNER_TEMP/clang-r596125"
+          rm -f "$RUNNER_TEMP/clang-r596125.tar.gz"
+          "$RUNNER_TEMP/clang-r596125/bin/clang" --version | head -1
 
       - name: Restore ccache
         uses: actions/cache@v4
         with:
           path: ~/.cache/ccache
-          key: ccache-alioth-ack618-${{ hashFiles('alioth-ack618.fragment') }}-${{ github.sha }}
+          key: ccache-alioth-r596125-${{ hashFiles('alioth-ack618.fragment') }}-${{ github.sha }}
           restore-keys: |
-            ccache-alioth-ack618-${{ hashFiles('alioth-ack618.fragment') }}-
-            ccache-alioth-ack618-
+            ccache-alioth-r596125-${{ hashFiles('alioth-ack618.fragment') }}-
+            ccache-alioth-r596125-
 
       - name: Cache ACK 6.18 source tree
         id: cache-src
@@ -54,13 +74,14 @@ jobs:
             https://android.googlesource.com/kernel/common "$RUNNER_TEMP/ack-6.18"
           git -C "$RUNNER_TEMP/ack-6.18" --no-pager log -1 --oneline
 
-      - name: Build ACK 6.18 Image.gz and alioth DTB
+      - name: Build ACK 6.18 Image (full + console embedded DTB) and alioth DTBs
         env:
           SRC: ${{ runner.temp }}/ack-6.18
           OUT: ${{ runner.temp }}/out-alioth
+          CLANG_DIR: ${{ runner.temp }}/clang-r596125
           DTB_ONLY: ${{ inputs.dtb_only == true && '1' || '0' }}
           KBUILD_BUILD_TIMESTAMP: "Thu Jan 01 00:00:00 UTC 1970"
-          KBUILD_BUILD_USER: "ci"
+          KBUILD_BUILD_USER: "KirinNova"
           KBUILD_BUILD_HOST: "alioth"
         run: bash scripts/build-ci.sh
 

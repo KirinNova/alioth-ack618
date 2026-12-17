@@ -7,6 +7,24 @@ OUT="${OUT:-$REPO_ROOT/out-ci}"
 DIST="${DIST:-$REPO_ROOT/dist}"
 DTS_DIR="$SRC/arch/arm64/boot/dts/qcom"
 
+if [ -n "${CLANG_DIR:-}" ] && [ -x "$CLANG_DIR/bin/clang" ]; then
+  export PATH="$CLANG_DIR/bin:$PATH"
+  LLVM_ARG="LLVM=$CLANG_DIR/bin/"
+  CC_ARG="CC=ccache $CLANG_DIR/bin/clang"
+  HOSTCC_ARG="HOSTCC=gcc"
+  export LLVM="$CLANG_DIR/bin/"
+  echo "=== Using AOSP prebuilt Clang: $("$CLANG_DIR/bin/clang" --version | head -1) ==="
+else
+  LLVM_ARG="LLVM=1"
+  CC_ARG="CC=ccache clang"
+  HOSTCC_ARG="HOSTCC=gcc"
+  export LLVM=""
+  echo "=== Using system Clang: $(clang --version | head -1) ==="
+fi
+
+chmod +x "$REPO_ROOT/scripts/ld-alioth"
+LD_ARG="LD=$REPO_ROOT/scripts/ld-alioth"
+
 export PATH="/usr/lib/ccache:$PATH"
 export CCACHE_DIR="${CCACHE_DIR:-$HOME/.cache/ccache}"
 export CCACHE_MAXSIZE="4G"
@@ -135,45 +153,90 @@ if ! grep -q "sm8250-xiaomi-alioth-ack618.dtb" "$DTS_DIR/Makefile"; then
   echo 'dtb-$(CONFIG_ARCH_QCOM) += sm8250-xiaomi-alioth-ack618.dtb sm8250-xiaomi-alioth-ack618-console.dtb' >> "$DTS_DIR/Makefile"
 fi
 
+echo "=== Installing Xiaomi 12X (psyche) embedded DTB loader into arch/arm64/kernel/setup.c ==="
+cp "$REPO_ROOT/scripts/alioth-probe-fdt.h" "$SRC/arch/arm64/kernel/alioth-probe-fdt.h"
+python3 "$REPO_ROOT/scripts/patch-setup-fdt.py" "$SRC/arch/arm64/kernel/setup.c"
+
 echo "=== Configuring ACK 6.18 (gki_defconfig + alioth-ack618.fragment) ==="
 mkdir -p "$OUT" "$DIST"
-make -C "$SRC" O="$OUT" ARCH=arm64 LLVM=1 LLVM_IAS=1 gki_defconfig
+make -C "$SRC" O="$OUT" ARCH=arm64 "$LLVM_ARG" LLVM_IAS=1 "$LD_ARG" gki_defconfig
 "$SRC/scripts/kconfig/merge_config.sh" -m -O "$OUT" "$OUT/.config" "$REPO_ROOT/alioth-ack618.fragment"
-make -C "$SRC" O="$OUT" ARCH=arm64 LLVM=1 LLVM_IAS=1 olddefconfig
+make -C "$SRC" O="$OUT" ARCH=arm64 "$LLVM_ARG" LLVM_IAS=1 "$LD_ARG" olddefconfig
 
 echo "=== Verifying key configs are built-in (=y) ==="
-for sym in CONFIG_RFKILL CONFIG_QRTR CONFIG_QRTR_SMD CONFIG_QRTR_MHI CONFIG_QCOM_IPCC CONFIG_PCI_PWRCTRL_PWRSEQ CONFIG_ATH11K_PCI CONFIG_BT_HCIUART CONFIG_RPMSG_QCOM_GLINK_SMEM CONFIG_PINCTRL_LPASS_LPI CONFIG_PINCTRL_SM8250_LPASS_LPI CONFIG_SND_SOC_QDSP6_Q6VOICE CONFIG_SND_SOC_QDSP6_Q6VOICE_DAI CONFIG_EROFS_FS CONFIG_F2FS_FS CONFIG_QCOM_INLINE_CRYPTO_ENGINE; do
+for sym in CONFIG_LTO_NONE CONFIG_RELOCATABLE CONFIG_ARM64_4K_PAGES CONFIG_ARM64_VA_BITS_39 CONFIG_RFKILL CONFIG_QRTR CONFIG_QRTR_SMD CONFIG_QRTR_MHI CONFIG_QCOM_IPCC CONFIG_PCI_PWRCTRL_PWRSEQ CONFIG_ATH11K_PCI CONFIG_BT_HCIUART CONFIG_RPMSG_QCOM_GLINK_SMEM CONFIG_PINCTRL_LPASS_LPI CONFIG_PINCTRL_SM8250_LPASS_LPI CONFIG_SND_SOC_QDSP6_Q6VOICE CONFIG_SND_SOC_QDSP6_Q6VOICE_DAI CONFIG_EROFS_FS CONFIG_F2FS_FS CONFIG_QCOM_INLINE_CRYPTO_ENGINE CONFIG_DRM_SIMPLEDRM CONFIG_FRAMEBUFFER_CONSOLE CONFIG_FONT_TER16x32 CONFIG_FB_DEVICE CONFIG_USB_DWC3_DUAL_ROLE; do
   if ! grep -q "^${sym}=y$" "$OUT/.config"; then
     echo "ERROR: ${sym} is NOT =y in .config! Got: $(grep "^${sym}=" "$OUT/.config" || echo unset)"
     exit 1
   fi
 done
 
-echo "=== Building DTB (with -@ for __symbols__ so ABL dtbo applies) ==="
-make -C "$SRC" O="$OUT" ARCH=arm64 LLVM=1 LLVM_IAS=1 DTC_FLAGS="-@" \
+echo "=== Building DTB (with -@ for __symbols__ so ABL dtbo applies if flashed to vendor_boot) ==="
+make -C "$SRC" O="$OUT" ARCH=arm64 "$LLVM_ARG" LLVM_IAS=1 "$LD_ARG" DTC_FLAGS="-@" \
   qcom/sm8250-xiaomi-alioth-ack618.dtb qcom/sm8250-xiaomi-alioth-ack618-console.dtb
 
-
-echo "=== Redirecting 9 colliding DTBO target symbols into disabled /dtbo-stubs ==="
+echo "=== Hardening both DTBs (9 shadow symbols + 3x msm-id + /memory + remove PSCI domain-idle-states) ==="
 for dtb in \
   "$OUT/arch/arm64/boot/dts/qcom/sm8250-xiaomi-alioth-ack618.dtb" \
   "$OUT/arch/arm64/boot/dts/qcom/sm8250-xiaomi-alioth-ack618-console.dtb"; do
   for sym in mdss_mdp pcie1 sdhc_2 soc spmi_bus tlmm xbl_aop_mem sde_dsi_active ts_active; do
     fdtput -t s "$dtb" /__symbols__ "$sym" "/dtbo-stubs/shadow-${sym}"
   done
+  fdtput -t x "$dtb" / qcom,msm-id 0x164 0x20001 0x164 0x20000 0x164 0x10000
+  fdtput -r "$dtb" /memory@80000000 2>/dev/null || true
+  fdtput -c "$dtb" /memory 2>/dev/null || true
+  fdtput -t s "$dtb" /memory device_type memory
+  fdtput -t x "$dtb" /memory reg 0 0 0 0
+  for i in 0 1 2 3 4 5 6 7; do
+    fdtput -d "$dtb" "/psci/power-domain-cpu${i}" domain-idle-states 2>/dev/null || true
+  done
+  fdtput -d "$dtb" /psci/power-domain-cpu-cluster0 domain-idle-states 2>/dev/null || true
 done
 
 cp "$OUT/arch/arm64/boot/dts/qcom/sm8250-xiaomi-alioth-ack618.dtb" "$DIST/"
 cp "$OUT/arch/arm64/boot/dts/qcom/sm8250-xiaomi-alioth-ack618-console.dtb" "$DIST/"
 cp "$OUT/.config" "$DIST/effective.config"
 
+render_dtb_inc() {
+  local dtb_file="$1"
+  local inc_file="$SRC/arch/arm64/kernel/alioth-probe-dtb.inc"
+  local dtb_bytes
+  dtb_bytes=$(stat -c %s "$dtb_file")
+  echo "Embedding $dtb_file ($dtb_bytes bytes) -> $inc_file"
+  if (( dtb_bytes > 262144 )); then
+    echo "ERROR: DTB size $dtb_bytes exceeds SZ_256K (262144)!" >&2
+    exit 1
+  fi
+  python3 - "$dtb_file" "$inc_file" << 'PYEOF'
+from pathlib import Path
+import sys
+data = Path(sys.argv[1]).read_bytes()
+lines = [
+    "\t" + ", ".join(f"0x{b:02x}" for b in data[start:start + 16]) + ",\n"
+    for start in range(0, len(data), 16)
+]
+Path(sys.argv[2]).write_text("".join(lines), encoding="utf-8", newline="\n")
+PYEOF
+}
+
 if [ "${DTB_ONLY:-0}" != "1" ]; then
-  echo "=== Building Image.gz + in-tree modules (-j$(nproc)) ==="
-  make -C "$SRC" O="$OUT" ARCH=arm64 LLVM=1 LLVM_IAS=1 \
-    CC="ccache clang" HOSTCC="ccache clang" \
-    -j"$(nproc)" Image.gz modules
+  echo "=== [1/2] Building Full E4 DRM Image + modules (embedded hardened full DTB) ==="
+  render_dtb_inc "$DIST/sm8250-xiaomi-alioth-ack618.dtb"
+  make -C "$SRC" O="$OUT" ARCH=arm64 "$LLVM_ARG" LLVM_IAS=1 "$LD_ARG" \
+    "$CC_ARG" "$HOSTCC_ARG" \
+    -j"$(nproc)" Image Image.gz modules
+  cp "$OUT/arch/arm64/boot/Image" "$DIST/Image-full"
   cp "$OUT/arch/arm64/boot/Image.gz" "$DIST/Image.gz"
   [ -f "$OUT/Module.symvers" ] && cp "$OUT/Module.symvers" "$DIST/Module.symvers"
+
+  echo "=== [2/2] Relinking Console simpledrm+fbcon Image (embedded hardened console DTB) ==="
+  render_dtb_inc "$DIST/sm8250-xiaomi-alioth-ack618-console.dtb"
+  rm -f "$OUT/arch/arm64/kernel/setup.o"
+  make -C "$SRC" O="$OUT" ARCH=arm64 "$LLVM_ARG" LLVM_IAS=1 "$LD_ARG" \
+    "$CC_ARG" "$HOSTCC_ARG" \
+    "CFLAGS_setup.o=-DALIOTH_EMBED_CONSOLE" \
+    -j"$(nproc)" Image
+  cp "$OUT/arch/arm64/boot/Image" "$DIST/Image-console"
 fi
 
 ccache -s || true
