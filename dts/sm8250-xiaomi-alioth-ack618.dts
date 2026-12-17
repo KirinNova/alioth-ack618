@@ -1713,6 +1713,14 @@
 		qcom,commonlib64-loaded-by-uefi;
 		qcom,qsee-reentrancy-support = <2>;
 	};
+
+	fingerprint_goodix {
+		compatible = "goodix,fingerprint";
+		goodix,gpio-reset = <&tlmm 24 GPIO_ACTIVE_LOW>;
+		goodix,gpio-irq = <&tlmm 23 GPIO_ACTIVE_HIGH>;
+		fp_vdd_vreg-supply = <&vreg_l13a_3p3>;
+		status = "okay";
+	};
 };
 
 &ufs_mem_hc {

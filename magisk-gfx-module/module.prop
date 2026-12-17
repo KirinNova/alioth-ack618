@@ -1,0 +1,6 @@
+id=alioth_ack618_gfx
+name=Alioth ACK 6.18 Mainline DRM Graphics Stack (HWC3-DRM + Turnip MSM)
+version=v1.0
+versionCode=100
+author=KirinNova
+description=Replaces Qualcomm KGSL HWC & Vulkan with mainline DRM HWC3 (drm_hwcomposer) and Mesa Turnip (freedreno-kmds=msm) for Redmi K40 (alioth) ACK 6.18 on HyperOS 4.

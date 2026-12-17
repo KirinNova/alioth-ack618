@@ -117,18 +117,21 @@ struct ft8756_ts {
 /*
  * this function is nearly direct copy from vendor source
 */
-static int ft8756_spi_write(void *dev, const void *data, size_t len)
+static int ft8756_spi_write(void *context, const void *data, size_t len)
 {
-	struct spi_device *spi = to_spi_device((struct device *)dev);
-	int ret;
+	struct spi_device *spi = context;
+	struct device *dev = &spi->dev;
+	int ret = 0;
 	u32 datalen = len - 1;
 	u32 txlen = 0;
-	u8 *txBuf = devm_kzalloc(dev, len + 9, GFP_KERNEL);
+	u8 *txBuf = kzalloc(len + 9, GFP_KERNEL);
 	if (!txBuf)
 		return -ENOMEM;
-	u8 *rxBuf = devm_kzalloc(dev, len + 9, GFP_KERNEL);
-	if (!rxBuf)
+	u8 *rxBuf = kzalloc(len + 9, GFP_KERNEL);
+	if (!rxBuf) {
+		kfree(txBuf);
 		return -ENOMEM;
+	}
 
 	txBuf[txlen++] = ((u8*)data)[0];
 	txBuf[txlen++] = WRITE_CMD;
@@ -168,16 +171,19 @@ static int ft8756_spi_write(void *dev, const void *data, size_t len)
 	}
 
 	usleep_range(CS_HIGH_DELAY, CS_HIGH_DELAY + 100);
+	kfree(rxBuf);
+	kfree(txBuf);
 	return ret;
 }
 
 /*
  * this function is nearly direct copy from vendor source
 */
-static int ft8756_spi_read(void *dev, const void *reg_buf, size_t reg_size, void *val_buf, size_t val_size)
+static int ft8756_spi_read(void *context, const void *reg_buf, size_t reg_size, void *val_buf, size_t val_size)
 {
-	struct spi_device *spi = to_spi_device((struct device *)dev);
-	int ret, i, j;
+	struct spi_device *spi = context;
+	struct device *dev = &spi->dev;
+	int ret = 0, i, j;
 	u32 txlen = 0;
 	/*
 	 * As large as the transfer: .len below is txlen, which reaches
@@ -185,12 +191,14 @@ static int ft8756_spi_read(void *dev, const void *reg_buf, size_t reg_size, void
 	 * A four-byte buffer made the controller clock out whatever sat
 	 * next to it in the heap for the rest of the frame.
 	 */
-	u8 *txBuf = devm_kzalloc(dev, val_size + 9, GFP_KERNEL);
+	u8 *txBuf = kzalloc(val_size + 9, GFP_KERNEL);
 	if (!txBuf)
 		return -ENOMEM;
-	u8 *rxBuf = devm_kzalloc(dev, val_size + 9, GFP_KERNEL);
-	if (!rxBuf)
+	u8 *rxBuf = kzalloc(val_size + 9, GFP_KERNEL);
+	if (!rxBuf) {
+		kfree(txBuf);
 		return -ENOMEM;
+	}
 	u32 dp = 0;
 	u16 crc = 0xFFFF;
 
@@ -250,6 +258,8 @@ static int ft8756_spi_read(void *dev, const void *reg_buf, size_t reg_size, void
 	}
 
 	usleep_range(CS_HIGH_DELAY, CS_HIGH_DELAY + 100);
+	kfree(rxBuf);
+	kfree(txBuf);
 	return ret;
 }
 
@@ -420,11 +430,12 @@ static void ft8756_report(struct ft8756_ts *ts)
 		goto exit;
 	}
 
-	for(i = 0; i < 6; i++) {
-		if((point[i] != 0xEF && point[i] != 0xFF))
+	for (i = 0; i < 6; i++) {
+		if (point[i] != 0xEF && point[i] != 0xFF)
 			break;
-		goto exit;
 	}
+	if (i == 6)
+		goto exit;
 
 	for(i = 0; i < TOUCH_MAX_FINGER_NUM; i++) {
 		base = 6 * i;
@@ -476,11 +487,7 @@ static irqreturn_t ft8756_irq_handler(int irq, void *dev_id)
 {
 	struct ft8756_ts *ts = dev_id;
 
-	disable_irq_nosync(ts->irq);
-
 	ft8756_report(ts);
-
-	enable_irq(ts->irq);
 
 	return IRQ_HANDLED;
 }
@@ -655,7 +662,7 @@ skip_regulators:
 
 	/* Request threaded IRQ for touch screen interrupts */
 	ret = devm_request_threaded_irq(dev, ts->irq, NULL, ft8756_irq_handler,
-			 IRQ_TYPE_EDGE_RISING | IRQF_ONESHOT, dev_name(dev), ts);
+			 IRQ_TYPE_EDGE_FALLING | IRQF_ONESHOT, dev_name(dev), ts);
 	if (ret) {
 		dev_err(dev, "request irq failed: %d\n", ret);
 		return ret;
@@ -676,9 +683,9 @@ static int __maybe_unused ft8756_internal_pm_suspend(struct device *dev)
 	struct ft8756_ts *ts = dev_get_drvdata(dev);
 	int ret = 0;
 
-	regmap_write(ts->regmap, FT8756_REG_POWER_MODE_SLEEP, FT8756_REG_POWER_MODE_SLEEP);
+	ret = regmap_write(ts->regmap, FT8756_REG_POWER_MODE, FT8756_REG_POWER_MODE_SLEEP);
 	if (ret)
-		dev_err(ts->dev, "Cannot enter sleep!\n");
+		dev_err(ts->dev, "Cannot enter sleep: %d\n", ret);
 	return 0;
 }
 

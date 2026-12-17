@@ -99,7 +99,9 @@ static phys_addr_t __init alioth_prepare_probe_fdt(const void *firmware)
 	const fdt32_t *msm_id;
 	int len;
 
-	if (!firmware || fdt_node_check_compatible(firmware, 0, "qcom,kona"))
+	if (!firmware ||
+	    (fdt_node_check_compatible(firmware, 0, "qcom,kona") &&
+	     fdt_node_check_compatible(firmware, 0, "qcom,sm8250")))
 		return 0;
 	msm_id = fdt_getprop(firmware, 0, "qcom,msm-id", &len);
 	if (!msm_id || len < sizeof(*msm_id) || fdt32_to_cpu(*msm_id) != 0x164)

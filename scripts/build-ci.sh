@@ -42,8 +42,10 @@ python3 "$REPO_ROOT/scripts/patch-ufs-ioctl.py" "$SRC/drivers/ufs/core/ufshcd.c"
 echo "=== Patching SM8250 DRM/DPU/DSI/GPI/SimpleDRM/UBWC ==="
 python3 "$REPO_ROOT/scripts/gpi-sm8250-ee-offset.py" "$SRC/drivers/dma/qcom/gpi.c"
 python3 "$REPO_ROOT/scripts/patch-dsi-debug.py" "$SRC/drivers/gpu/drm/msm/dsi/dsi_host.c"
-python3 "$REPO_ROOT/scripts/patch-dsi-seamless.py" "$SRC/drivers/gpu/drm/msm/dsi/dsi_manager.c"
-python3 "$REPO_ROOT/scripts/patch-dpu-fastset.py" "$SRC/drivers/gpu/drm/msm/disp/dpu1/dpu_crtc.c"
+# Disabled for alioth: panel-samsung-ams667xx01 uses different pixel clocks for 120Hz (322.4 MHz) vs 90Hz (299.8 MHz)
+# and has no umi_panel_seamless_set_vrefresh() hook; skipping DSI PHY/PLL teardown freezes the display on refresh switch.
+# python3 "$REPO_ROOT/scripts/patch-dsi-seamless.py" "$SRC/drivers/gpu/drm/msm/dsi/dsi_manager.c"
+# python3 "$REPO_ROOT/scripts/patch-dpu-fastset.py" "$SRC/drivers/gpu/drm/msm/disp/dpu1/dpu_crtc.c"
 python3 "$REPO_ROOT/scripts/patch-dpu-cursor.py" "$SRC/drivers/gpu/drm/msm/disp/dpu1/dpu_kms.c" "$SRC/drivers/gpu/drm/msm/disp/dpu1/dpu_plane.c"
 python3 "$REPO_ROOT/scripts/patch-msm-vma-deadlock.py" "$SRC/drivers/gpu/drm/msm/msm_gem_vma.c"
 python3 "$REPO_ROOT/scripts/patch-simpledrm-abgr.py" "$SRC"
@@ -69,6 +71,7 @@ cp "$REPO_ROOT/drivers/alioth/pm8150b-battery.c" "$SRC/drivers/power/supply/"
 cp "$REPO_ROOT/drivers/alioth/qca6390-btpower.c" "$SRC/drivers/bluetooth/"
 cp "$REPO_ROOT/drivers/alioth/aw8697-haptic.c" "$SRC/drivers/input/misc/"
 cp "$REPO_ROOT/drivers/alioth/nq-nci.c" "$SRC/drivers/misc/"
+cp "$REPO_ROOT/drivers/alioth/goodix-fp.c" "$SRC/drivers/misc/"
 cp "$REPO_ROOT/drivers/oplus/mm/ashmem_compat.c" "$SRC/drivers/misc/"
 
 python3 "$REPO_ROOT/scripts/patch-fastrpc-compat.py" "$SRC/drivers/misc/fastrpc.c"
@@ -124,6 +127,8 @@ grep -q "aw8697-haptic.o" "$SRC/drivers/input/misc/Makefile" || \
   echo 'obj-$(CONFIG_INPUT_FF_MEMLESS) += aw8697-haptic.o' >> "$SRC/drivers/input/misc/Makefile"
 grep -q "nq-nci.o" "$SRC/drivers/misc/Makefile" || \
   echo 'obj-y += nq-nci.o' >> "$SRC/drivers/misc/Makefile"
+grep -q "goodix-fp.o" "$SRC/drivers/misc/Makefile" || \
+  echo 'obj-y += goodix-fp.o' >> "$SRC/drivers/misc/Makefile"
 grep -q "ashmem_compat.o" "$SRC/drivers/misc/Makefile" || \
   echo 'obj-y += ashmem_compat.o' >> "$SRC/drivers/misc/Makefile"
 

@@ -1,0 +1,104 @@
+name: Build Mesa Turnip (MSM DRM) & Magisk GFX Module
+
+on:
+  workflow_dispatch:
+    inputs:
+      mesa_ref:
+        description: "Mesa Git branch or tag"
+        required: false
+        default: "main"
+      android_api:
+        description: "Android NDK API level"
+        required: false
+        default: "34"
+      hwc3_url:
+        description: "Optional direct URL to prebuilt ARM64 android.hardware.composer.hwc3-service.drm"
+        required: false
+        default: ""
+
+jobs:
+  build-turnip-msm:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout repo
+        uses: actions/checkout@v4
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y meson ninja-build python3-mako python3-yaml glslang-tools bison flex pkg-config zip unzip curl git
+
+      - name: Setup Android NDK
+        run: |
+          NDK_VER="r27c"
+          curl -L -o ndk.zip "https://dl.google.com/android/repository/android-ndk-${NDK_VER}-linux.zip"
+          unzip -q ndk.zip -d /tmp
+          echo "ANDROID_NDK_HOME=/tmp/android-ndk-${NDK_VER}" >> $GITHUB_ENV
+
+      - name: Clone Mesa
+        run: |
+          git clone --depth=1 --branch "${{ inputs.mesa_ref || 'main' }}" https://gitlab.freedesktop.org/mesa/mesa.git /tmp/mesa
+
+      - name: Configure and build Mesa Turnip (freedreno-kmds=msm)
+        run: |
+          API="${{ inputs.android_api || '34' }}"
+          TC="${ANDROID_NDK_HOME}/toolchains/llvm/prebuilt/linux-x86_64/bin"
+          cat > /tmp/android-arm64.txt << CROSS
+          [binaries]
+          ar = '${TC}/llvm-ar'
+          c = ['${TC}/aarch64-linux-android${API}-clang', '--target=aarch64-linux-android${API}']
+          cpp = ['${TC}/aarch64-linux-android${API}-clang++', '--target=aarch64-linux-android${API}', '-fno-exceptions', '-fno-unwind-tables', '-fno-asynchronous-unwind-tables', '--start-no-unused-arguments', '-static-libstdc++', '--end-no-unused-arguments']
+          c_ld = 'lld'
+          cpp_ld = 'lld'
+          strip = '${TC}/llvm-strip'
+          pkg-config = ['env', 'PKG_CONFIG_LIBDIR=${TC}/../sysroot/usr/lib/aarch64-linux-android/pkgconfig', '/usr/bin/pkg-config']
+
+          [host_machine]
+          system = 'android'
+          cpu_family = 'aarch64'
+          cpu = 'armv8'
+          endian = 'little'
+          CROSS
+
+          meson setup /tmp/mesa-build /tmp/mesa \
+            --cross-file /tmp/android-arm64.txt \
+            -Dbuildtype=release \
+            -Dplatforms=android \
+            -Dplatform-sdk-version="${API}" \
+            -Dandroid-stub=true \
+            -Dgallium-drivers= \
+            -Dvulkan-drivers=freedreno \
+            -Dfreedreno-kmds=msm \
+            -Degl=disabled \
+            -Dgles1=disabled \
+            -Dgles2=disabled \
+            -Dglx=disabled \
+            -Dllvm=disabled \
+            -Dshared-glapi=disabled \
+            -Db_lto=true
+
+          ninja -C /tmp/mesa-build src/freedreno/vulkan/libvulkan_freedreno.so
+          "${TC}/llvm-strip" -s /tmp/mesa-build/src/freedreno/vulkan/libvulkan_freedreno.so
+          cp /tmp/mesa-build/src/freedreno/vulkan/libvulkan_freedreno.so magisk-gfx-module/files/vulkan.freedreno.so
+
+          echo "=== Verify MSM DRM backend (not KGSL-only) ==="
+          strings magisk-gfx-module/files/vulkan.freedreno.so | grep -E "tu_knl_drm_msm|msm_drm|renderD" | head -n 10
+
+      - name: Fetch optional HWC3-DRM binary
+        if: ${{ inputs.hwc3_url != '' }}
+        run: |
+          curl -fL -o magisk-gfx-module/files/android.hardware.composer.hwc3-service.drm "${{ inputs.hwc3_url }}"
+          chmod 0755 magisk-gfx-module/files/android.hardware.composer.hwc3-service.drm
+
+      - name: Package Magisk module zip
+        run: |
+          (cd magisk-gfx-module && zip -r9 ../alioth_ack618_gfx.zip .)
+          ls -lh alioth_ack618_gfx.zip
+
+      - name: Upload Magisk GFX module artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: alioth_ack618_gfx
+          path: |
+            alioth_ack618_gfx.zip
+            magisk-gfx-module/files/vulkan.freedreno.so

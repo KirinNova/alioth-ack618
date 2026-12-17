@@ -260,13 +260,13 @@ static int pm8150b_batt_get_prop(struct power_supply *psy,
 		return 0;
 	case POWER_SUPPLY_PROP_CHARGE_FULL_DESIGN:
 	case POWER_SUPPLY_PROP_CHARGE_FULL:
-		val->intval = 4780000;
+		val->intval = 4520000;
 		return 0;
 	case POWER_SUPPLY_PROP_CHARGE_COUNTER:
 		ret = regmap_read(b->regmap, FG_BATT_SOC_MONOTONIC_SOC, &u8val);
 		if (ret)
 			return ret;
-		val->intval = (int)(((u64)u8val * 4780000ULL) / 255ULL);
+		val->intval = (int)(((u64)u8val * 4520000ULL) / 255ULL);
 		return 0;
 	case POWER_SUPPLY_PROP_CYCLE_COUNT:
 		val->intval = 1;

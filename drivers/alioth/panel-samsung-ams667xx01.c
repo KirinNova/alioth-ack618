@@ -330,6 +330,16 @@ static int ams667xx01_enable(struct drm_panel *panel)
 
 	msleep(28);
 
+	/* Ensure panel backlight is visibly lit on early boot before userspace HAL attaches */
+	if (ctx->panel.backlight) {
+		u16 br = backlight_get_brightness(ctx->panel.backlight);
+		if (!br)
+			br = 1023;
+		dsi->mode_flags &= ~MIPI_DSI_MODE_LPM;
+		mipi_dsi_dcs_set_display_brightness_large(dsi, br);
+		dsi->mode_flags |= MIPI_DSI_MODE_LPM;
+	}
+
 	return ret;
 }
 
@@ -419,10 +429,9 @@ static int ams667xx01_bl_update_status(struct backlight_device *bl)
 	dsi->mode_flags &= ~MIPI_DSI_MODE_LPM;
 
 	ret = mipi_dsi_dcs_set_display_brightness_large(dsi, brightness);
+	dsi->mode_flags |= MIPI_DSI_MODE_LPM;
 	if (ret < 0)
 		return ret;
-
-	dsi->mode_flags |= MIPI_DSI_MODE_LPM;
 
 	return 0;
 }
