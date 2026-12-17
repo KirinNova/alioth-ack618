@@ -25,7 +25,7 @@
 #include <linux/firmware.h>
 
 /* Misc */
-#define FT8756_NUM_SUPPLIES 3
+#define FT8756_NUM_SUPPLIES 2
 #define FT8756_MAX_RETRIES	3
 /* 20 x 20ms. The vendor driver's fts_wait_tp_to_valid() uses the same. */
 #define FT8756_ID_RETRIES	20
@@ -566,8 +566,7 @@ static int ft8756_spi_probe(struct spi_device *spi)
 		goto skip_regulators;
 
 	ts->supplies[0].supply = "vio";
-	ts->supplies[1].supply = "lab";
-	ts->supplies[2].supply = "ibb";
+	ts->supplies[1].supply = "ibb";
 	ret = devm_regulator_bulk_get(dev,
 					  FT8756_NUM_SUPPLIES,
 					  ts->supplies);

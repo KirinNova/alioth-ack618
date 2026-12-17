@@ -23,6 +23,66 @@ if [ -x /debug_ramdisk/resetprop ]; then
   /debug_ramdisk/resetprop persist.radio.modem_mbn_check 0 2>>"$LOG"
 fi
 
+# Deploy the mainline DRM graphics stack (HWC3-DRM + Turnip) when its Magisk
+# module is present.  The stock Qualcomm composer needs KGSL; without this the
+# system can boot but SurfaceFlinger/HWC will fail to compose.
+GFX_MOD=""
+for m in /data/adb/modules/*; do
+  [ -f "$m/files/android.hardware.composer.hwc3-service.drm" ] && GFX_MOD="$m" && break
+  [ -f "$m/files/vulkan.freedreno.so" ] && GFX_MOD="$m" && break
+done
+for dsi_conn in /sys/class/drm/card*-DSI-1; do
+  [ -e "$dsi_conn" ] || continue
+  card_name=$(basename "$dsi_conn" | sed 's/-DSI-1$//')
+  setprop vendor.hwc.drm.device "/dev/dri/$card_name"
+  echo "HWC3 DRM device: /dev/dri/$card_name" >> "$LOG"
+  break
+done
+mkdir -p /data/vendor/display/hwc3
+if [ -f "$GFX_MOD/files/hwc3-drm.xml" ] && [ -f "$GFX_MOD/files/empty-manifest.xml" ]; then
+  cp -f "$GFX_MOD/files/hwc3-drm.xml" /data/vendor/display/hwc3/hwc3-drm.xml
+  cp -f "$GFX_MOD/files/empty-manifest.xml" /data/vendor/display/hwc3/empty-manifest.xml
+  chmod 0644 /data/vendor/display/hwc3/*.xml
+  chcon u:object_r:vendor_configs_file:s0 /data/vendor/display/hwc3/hwc3-drm.xml 2>/dev/null || true
+  chcon u:object_r:vendor_configs_file:s0 /data/vendor/display/hwc3/empty-manifest.xml 2>/dev/null || true
+  mount --bind /data/vendor/display/hwc3/hwc3-drm.xml /vendor/etc/vintf/manifest/vendor.qti.hardware.display.composer-service.xml 2>>"$LOG"
+  mount --bind /data/vendor/display/hwc3/empty-manifest.xml /vendor/etc/vintf/manifest/android.hardware.thermal@2.0-service.qti.xml 2>>"$LOG"
+fi
+if [ -n "$GFX_MOD" ] && [ -f "$GFX_MOD/files/android.hardware.composer.hwc3-service.drm" ]; then
+  cp -f "$GFX_MOD/files/android.hardware.composer.hwc3-service.drm" /data/vendor/display/hwc3/hwc3-drm
+  chmod 0755 /data/vendor/display/hwc3 /data/vendor/display/hwc3/hwc3-drm
+  chown system:graphics /data/vendor/display/hwc3 /data/vendor/display/hwc3/hwc3-drm 2>/dev/null || true
+  chcon u:object_r:hal_graphics_composer_default_exec:s0 /data/vendor/display/hwc3/hwc3-drm 2>/dev/null || true
+  RUN_HWC=""
+  for r in "$GFX_MOD/files/run-hwc3.sh" /debug_ramdisk/run-hwc3.sh; do
+    [ -f "$r" ] && RUN_HWC="$r" && break
+  done
+  if [ -n "$RUN_HWC" ]; then
+    cp -f "$RUN_HWC" /data/vendor/display/hwc3/run-hwc3.sh
+    chmod 0755 /data/vendor/display/hwc3/run-hwc3.sh
+    chown system:graphics /data/vendor/display/hwc3/run-hwc3.sh 2>/dev/null || true
+    chcon u:object_r:hal_graphics_composer_default_exec:s0 /data/vendor/display/hwc3/run-hwc3.sh 2>/dev/null || true
+    mount --bind /data/vendor/display/hwc3/run-hwc3.sh /vendor/bin/hw/vendor.qti.hardware.display.composer-service 2>>"$LOG"
+    echo "Deployed HWC3-DRM from $GFX_MOD" >> "$LOG"
+  else
+    echo "HWC3-DRM binary found but run-hwc3.sh is missing" >> "$LOG"
+  fi
+fi
+VK_SRC=""
+for v in "$GFX_MOD/files/vulkan.freedreno.so" "$GFX_MOD/files/vulkan.adreno_yuvfix.so" /debug_ramdisk/vulkan.freedreno.so; do
+  [ -f "$v" ] && VK_SRC="$v" && break
+done
+if [ -n "$VK_SRC" ]; then
+  cp -f "$VK_SRC" /data/vendor/display/hwc3/vulkan.freedreno.so
+  chmod 0644 /data/vendor/display/hwc3/vulkan.freedreno.so
+  chcon u:object_r:same_process_hal_file:s0 /data/vendor/display/hwc3/vulkan.freedreno.so 2>/dev/null || true
+  mount --bind /data/vendor/display/hwc3/vulkan.freedreno.so /vendor/lib64/hw/vulkan.adreno.so 2>>"$LOG"
+  echo "Deployed Turnip from $VK_SRC" >> "$LOG"
+fi
+if [ -z "$GFX_MOD" ]; then
+  echo "HWC3-DRM module not found; stock Qualcomm composer/KGSL path will be used" >> "$LOG"
+fi
+
 # Stage DSP / Venus / Audio / Haptics firmware
 mkdir -p /data/vendor/firmware/update /data/vendor/firmware/update/cirrus
 for pat in adsp slpi cdsp venus; do

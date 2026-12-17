@@ -27,15 +27,31 @@
    - 再取消勾选 `dtb_only` 跑完整构建，下载产物 `Image.gz` 和 `sm8250-xiaomi-alioth-ack618.dtb`。
 
 ### 第二步：用原系统 `boot.img` 打包测试镜像（严禁直接刷写）
-从你当前澎湃OS 4 移植包里提取正在使用的 `boot.img` 作为 `--base`，在电脑上运行：
+澎湃OS 4 的 alioth 使用 Android boot **v3**（没有 boot DTB 区）。从当前系统提取
+`boot.img` 和 `vendor_boot.img`，然后按下面方式打包：
 
 ```bash
-python3 scripts/pack-boot.py \
-  --base stock_hyperos4_boot.img \
-  --kernel dist/Image.gz \
+python3 scripts/pack-alioth-boot.py \
+  --base-boot stock_hyperos4_boot.img \
+  --kernel dist/Image-full \
+  --overlay-dir overlay.d \
+  --out-boot boot-alioth-ack618-test.img
+
+# 需要同步更新 vendor_boot 里的 DTB 时（否则只靠内核内嵌 DTB）：
+python3 scripts/pack-alioth-boot.py \
+  --base-boot stock_hyperos4_boot.img \
+  --base-vendor-boot stock_hyperos4_vendor_boot.img \
+  --kernel dist/Image-full \
   --dtb dist/sm8250-xiaomi-alioth-ack618.dtb \
-  -o boot-alioth-ack618-test.img
+  --overlay-dir overlay.d \
+  --out-boot boot-alioth-ack618-test.img \
+  --out-vendor-boot vendor_boot-alioth-ack618-test.img
 ```
+
+脚本会自动把 `overlay.d/init.ack618.rc` 和 `overlay.d/sbin/ack618-setup.sh`
+追加进 boot v3 的 ramdisk，这样 `ack618-setup.sh` 里的固件和 HWC/Turnip
+准备逻辑才会执行。`Image-console` 是串口/fbcon 调试版，可用来替换
+`--kernel` 定位早期启动问题。
 
 ### 第三步：仅从内存临时引导测试（不破坏原系统）
 手机进入 Fastboot 后执行：
@@ -43,6 +59,19 @@ python3 scripts/pack-boot.py \
 ```bash
 fastboot boot boot-alioth-ack618-test.img
 ```
+
+`fastboot boot` 只临时加载 boot；内核内嵌的 alioth DTB 会替换 bootloader
+传入的 DTB，因此第一步只打包 boot 即可先测试。要同时更新 vendor_boot 的
+DTB 才需要刷写第二个镜像。
+
+### 图形栈前提
+当前内核使用 mainline DRM/MSM + Turnip。要进 HyperOS 桌面，必须额外提供
+`android.hardware.composer.hwc3-service.drm`、`run-hwc3.sh` 和
+`vulkan.freedreno.so`（可放在 Magisk 模块的 `files/` 目录，脚本会自动发现
+并部署到 `/data/vendor/display/hwc3`）。没有这些文件时，脚本会退回原厂
+composer；而原厂 composer 依赖 Qualcomm KGSL，当前内核未编入 KGSL，
+SurfaceFlinger 可能黑屏。脚本会把查找/部署结果写入
+`/data/local/tmp/ack618_setup.log`。
 
 - 如果黑屏、卡 Logo 或重启回原系统，**千万不要慌**——`fastboot boot` 不会改写分区，重启即可回到原来的澎湃OS 4。
 - 回到原系统（需 Root）后，立即提取崩溃/启动日志发给我排查：
