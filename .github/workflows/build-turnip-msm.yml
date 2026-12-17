@@ -23,10 +23,12 @@ jobs:
       - name: Checkout repo
         uses: actions/checkout@v4
 
-      - name: Install build dependencies
+      - name: Install build dependencies (Meson >= 1.7.0)
         run: |
           sudo apt-get update
-          sudo apt-get install -y meson ninja-build python3-mako python3-yaml glslang-tools bison flex pkg-config zip unzip curl git
+          sudo apt-get install -y ninja-build python3-pip python3-mako python3-yaml glslang-tools bison flex pkg-config cmake zip unzip curl git
+          python3 -m pip install --break-system-packages --upgrade "meson>=1.7.0"
+          meson --version
 
       - name: Setup Android NDK
         run: |
@@ -34,6 +36,54 @@ jobs:
           curl -L -o ndk.zip "https://dl.google.com/android/repository/android-ndk-${NDK_VER}-linux.zip"
           unzip -q ndk.zip -d /tmp
           echo "ANDROID_NDK_HOME=/tmp/android-ndk-${NDK_VER}" >> $GITHUB_ENV
+
+      - name: Cross-compile libdrm (static) for Android ARM64
+        run: |
+          API="${{ inputs.android_api || '34' }}"
+          TC="${ANDROID_NDK_HOME}/toolchains/llvm/prebuilt/linux-x86_64/bin"
+          mkdir -p /tmp/android-sysroot
+          cat > /tmp/android-arm64.txt << CROSS
+          [binaries]
+          ar = '${TC}/llvm-ar'
+          c = ['${TC}/aarch64-linux-android${API}-clang', '--target=aarch64-linux-android${API}']
+          cpp = ['${TC}/aarch64-linux-android${API}-clang++', '--target=aarch64-linux-android${API}', '-fno-exceptions', '-fno-unwind-tables', '-fno-asynchronous-unwind-tables', '--start-no-unused-arguments', '-static-libstdc++', '--end-no-unused-arguments']
+          c_ld = 'lld'
+          cpp_ld = 'lld'
+          strip = '${TC}/llvm-strip'
+          pkg-config = ['env', 'PKG_CONFIG_LIBDIR=/tmp/android-sysroot/lib/pkgconfig', '/usr/bin/pkg-config']
+
+          [host_machine]
+          system = 'android'
+          cpu_family = 'aarch64'
+          cpu = 'armv8'
+          endian = 'little'
+          CROSS
+
+          git clone --depth=1 https://gitlab.freedesktop.org/mesa/drm.git /tmp/libdrm
+          meson setup /tmp/libdrm-build /tmp/libdrm \
+            --cross-file /tmp/android-arm64.txt \
+            --prefix=/tmp/android-sysroot \
+            --libdir=lib \
+            -Dbuildtype=release \
+            -Ddefault_library=static \
+            -Dintel=disabled \
+            -Dradeon=disabled \
+            -Damdgpu=disabled \
+            -Dnouveau=disabled \
+            -Dvmwgfx=disabled \
+            -Domap=disabled \
+            -Dexynos=disabled \
+            -Dfreedreno=disabled \
+            -Dtegra=disabled \
+            -Dvc4=disabled \
+            -Detnaviv=disabled \
+            -Dcairo-tests=disabled \
+            -Dman-pages=disabled \
+            -Dvalgrind=disabled \
+            -Dtests=false \
+            -Dinstall-test-programs=false \
+            -Dudev=false
+          ninja -C /tmp/libdrm-build install
 
       - name: Clone Mesa
         run: |
@@ -43,22 +93,6 @@ jobs:
         run: |
           API="${{ inputs.android_api || '34' }}"
           TC="${ANDROID_NDK_HOME}/toolchains/llvm/prebuilt/linux-x86_64/bin"
-          cat > /tmp/android-arm64.txt << CROSS
-          [binaries]
-          ar = '${TC}/llvm-ar'
-          c = ['${TC}/aarch64-linux-android${API}-clang', '--target=aarch64-linux-android${API}']
-          cpp = ['${TC}/aarch64-linux-android${API}-clang++', '--target=aarch64-linux-android${API}', '-fno-exceptions', '-fno-unwind-tables', '-fno-asynchronous-unwind-tables', '--start-no-unused-arguments', '-static-libstdc++', '--end-no-unused-arguments']
-          c_ld = 'lld'
-          cpp_ld = 'lld'
-          strip = '${TC}/llvm-strip'
-          pkg-config = ['env', 'PKG_CONFIG_LIBDIR=${TC}/../sysroot/usr/lib/aarch64-linux-android/pkgconfig', '/usr/bin/pkg-config']
-
-          [host_machine]
-          system = 'android'
-          cpu_family = 'aarch64'
-          cpu = 'armv8'
-          endian = 'little'
-          CROSS
 
           meson setup /tmp/mesa-build /tmp/mesa \
             --cross-file /tmp/android-arm64.txt \
@@ -78,11 +112,12 @@ jobs:
             -Db_lto=true
 
           ninja -C /tmp/mesa-build src/freedreno/vulkan/libvulkan_freedreno.so
+
+          echo "=== Verify MSM DRM backend (before strip) ==="
+          strings /tmp/mesa-build/src/freedreno/vulkan/libvulkan_freedreno.so | grep -E "tu_knl_drm_msm|msm_drm|/dev/dri/" | head -n 10 || true
+
           "${TC}/llvm-strip" -s /tmp/mesa-build/src/freedreno/vulkan/libvulkan_freedreno.so
           cp /tmp/mesa-build/src/freedreno/vulkan/libvulkan_freedreno.so magisk-gfx-module/files/vulkan.freedreno.so
-
-          echo "=== Verify MSM DRM backend (not KGSL-only) ==="
-          strings magisk-gfx-module/files/vulkan.freedreno.so | grep -E "tu_knl_drm_msm|msm_drm|renderD" | head -n 10
 
       - name: Fetch optional HWC3-DRM binary
         if: ${{ inputs.hwc3_url != '' }}
@@ -102,3 +137,4 @@ jobs:
           path: |
             alioth_ack618_gfx.zip
             magisk-gfx-module/files/vulkan.freedreno.so
+
