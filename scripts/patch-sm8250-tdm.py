@@ -2,9 +2,10 @@
 """Configure TERTIARY_TDM_RX_0 backend in sound/soc/qcom/sm8250.c for Redmi K40 (alioth).
 
 Redmi K40's dual CS35L41 stereo amplifiers sit on TERTIARY_TDM_RX_0 (two 16-bit
-slots, DSP_A framing, inverted frame sync). This self-contained patcher works
-cleanly on stock ACK 6.18 sm8250.c (both before and after patch-sm8250-cs35l41.py)
-without depending on mainline 6.19's sm8250_codec_set_bclk() helper.
+slots, DSP_A framing, inverted frame sync). Targets the ACK 6.18
+(android17-6.18) sm8250.c layout, which already has sm8250_snd_hw_params() and
+sm8250_be_ops wired, and works both before and after
+patch-sm8250-cs35l41.py has been applied.
 """
 import sys
 from pathlib import Path
@@ -39,24 +40,7 @@ if anchor_bclk not in s:
     sys.exit(f"ERROR: Could not find MI2S_BCLK_RATE in {p}")
 s = s.replace(anchor_bclk, tdm_defs, 1)
 
-# 2. Pin backend sample format to 16-bit for TDM streams in sm8250_be_hw_params_fixup()
-anchor_fixup = """\tif (rtd->dai_link->compr_ops) {
-\t\t/* This is a compressed stream, set format to S16_LE */
-\t\tsnd_mask_set_format(fmt, SNDRV_PCM_FORMAT_S16_LE);
-\t} else {"""
-new_fixup = """\tif (rtd->dai_link->compr_ops) {
-\t\t/* This is a compressed stream, set format to S16_LE */
-\t\tsnd_mask_set_format(fmt, SNDRV_PCM_FORMAT_S16_LE);
-\t} else if (sm8250_is_tdm_dai(snd_soc_rtd_to_cpu(rtd, 0)->id)) {
-\t\tsnd_mask_set_format(fmt, TDM_SLOT_WIDTH == 32 ?
-\t\t\t\t\t SNDRV_PCM_FORMAT_S32_LE :
-\t\t\t\t\t SNDRV_PCM_FORMAT_S16_LE);
-\t} else {"""
-if anchor_fixup not in s:
-    sys.exit(f"ERROR: Could not find sm8250_be_hw_params_fixup anchor in {p}")
-s = s.replace(anchor_fixup, new_fixup, 1)
-
-# 3. Add TERTIARY_TDM_RX_0 case in sm8250_snd_startup() right before default:
+# 2. Add TERTIARY_TDM_RX_0 startup case before default:
 anchor_startup = """\tdefault:
 \t\tbreak;
 \t}
@@ -89,13 +73,21 @@ if anchor_startup not in s:
     sys.exit(f"ERROR: Could not find sm8250_snd_startup default anchor in {p}")
 s = s.replace(anchor_startup, new_startup, 1)
 
-# 4. Add sm8250_snd_hw_params() before sm8250_snd_prepare() and wire it into sm8250_be_ops
-anchor_prepare = "static int sm8250_snd_prepare(struct snd_pcm_substream *substream)"
-hw_params_fn = """static int sm8250_snd_hw_params(struct snd_pcm_substream *substream,
+# 3. Add a TDM slot setup helper and call it from the existing
+#    sm8250_snd_hw_params() (ACK 6.18 already provides that function and wires
+#    it into sm8250_be_ops, so do not add a duplicate definition/initializer).
+hw_params_old = """static int sm8250_snd_hw_params(struct snd_pcm_substream *substream,
 \t\t\t\tstruct snd_pcm_hw_params *params)
 {
 \tstruct snd_soc_pcm_runtime *rtd = snd_soc_substream_to_rtd(substream);
 \tstruct snd_soc_dai *cpu_dai = snd_soc_rtd_to_cpu(rtd, 0);
+\tstruct sm8250_snd_data *pdata = snd_soc_card_get_drvdata(rtd->card);
+
+\treturn qcom_snd_sdw_hw_params(substream, params, &pdata->sruntime[cpu_dai->id]);
+}"""
+hw_params_new = """static int sm8250_snd_set_tdm_hw_params(struct snd_soc_pcm_runtime *rtd,
+\t\t\t\t\t      struct snd_soc_dai *cpu_dai)
+{
 \tunsigned int slot_offset[TDM_MAX_SLOTS];
 \tstruct snd_soc_dai *codec_dai;
 \tunsigned int rx_slot;
@@ -144,19 +136,31 @@ hw_params_fn = """static int sm8250_snd_hw_params(struct snd_pcm_substream *subs
 \treturn 0;
 }
 
-""" + anchor_prepare
-if anchor_prepare not in s:
-    sys.exit(f"ERROR: Could not find sm8250_snd_prepare in {p}")
-s = s.replace(anchor_prepare, hw_params_fn, 1)
+static int sm8250_snd_hw_params(struct snd_pcm_substream *substream,
+\t\t\t\tstruct snd_pcm_hw_params *params)
+{
+\tstruct snd_soc_pcm_runtime *rtd = snd_soc_substream_to_rtd(substream);
+\tstruct snd_soc_dai *cpu_dai = snd_soc_rtd_to_cpu(rtd, 0);
+\tstruct sm8250_snd_data *pdata = snd_soc_card_get_drvdata(rtd->card);
+\tint ret;
 
-anchor_ops = """static const struct snd_soc_ops sm8250_be_ops = {
+\tret = sm8250_snd_set_tdm_hw_params(rtd, cpu_dai);
+\tif (ret)
+\t\treturn ret;
+
+\treturn qcom_snd_sdw_hw_params(substream, params, &pdata->sruntime[cpu_dai->id]);
+}"""
+if hw_params_old not in s:
+    sys.exit(f"ERROR: Could not find sm8250_snd_hw_params anchor in {p}")
+s = s.replace(hw_params_old, hw_params_new, 1)
+
+# 4. Make sure sm8250_be_ops has the hw_params callback (no-op on stock ACK 6.18)
+if ".hw_params = sm8250_snd_hw_params," not in s:
+    anchor_ops = """static const struct snd_soc_ops sm8250_be_ops = {
 \t.startup = sm8250_snd_startup,"""
-new_ops = """static const struct snd_soc_ops sm8250_be_ops = {
-\t.startup = sm8250_snd_startup,
-\t.hw_params = sm8250_snd_hw_params,"""
-if anchor_ops not in s:
-    sys.exit(f"ERROR: Could not find sm8250_be_ops in {p}")
-s = s.replace(anchor_ops, new_ops, 1)
+    if anchor_ops not in s:
+        sys.exit(f"ERROR: Could not find sm8250_be_ops in {p}")
+    s = s.replace(anchor_ops, anchor_ops + "\n\t.hw_params = sm8250_snd_hw_params,", 1)
 
 p.write_text(s, encoding="utf-8")
 print(f"Patched {p}: alioth TERTIARY_TDM_RX_0 dual-CS35L41 backend enabled")
