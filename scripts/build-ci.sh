@@ -161,6 +161,8 @@ fi
 echo "=== Installing Xiaomi 12X (psyche) embedded DTB loader into arch/arm64/kernel/setup.c ==="
 cp "$REPO_ROOT/scripts/alioth-probe-fdt.h" "$SRC/arch/arm64/kernel/alioth-probe-fdt.h"
 python3 "$REPO_ROOT/scripts/patch-setup-fdt.py" "$SRC/arch/arm64/kernel/setup.c"
+echo "=== Applying SM8250 display handoff protection (dispcc no-init-park + orphan pclk0) ==="
+python3 "$REPO_ROOT/scripts/patch-sm8250-display-handoff.py" "$SRC"
 
 echo "=== Integrating BakaSU (KernelSU downstream, Tracepoint Syscall Redirect hook) ==="
 (cd "$SRC" && curl -LSs "https://raw.githubusercontent.com/Baka-SU/BakaSU/main/kernel/setup.sh" | bash -s main)
@@ -230,8 +232,12 @@ PYEOF
 if [ "${DTB_ONLY:-0}" != "1" ]; then
   echo "=== [1/2] Building Full E4 DRM Image + modules (embedded hardened full DTB) ==="
   render_dtb_inc "$DIST/sm8250-xiaomi-alioth-ack618.dtb"
+  DIAG_KMSG_FLAG=()
+  if [ "${ALIOTH_DIAG_KMSG:-1}" = "1" ]; then
+    DIAG_KMSG_FLAG=("CFLAGS_n_null.o=-include $REPO_ROOT/scripts/alioth-diag-kmsg.c")
+  fi
   make -C "$SRC" O="$OUT" ARCH=arm64 "$LLVM_ARG" LLVM_IAS=1 "$LD_ARG" \
-    "$CC_ARG" "$HOSTCC_ARG" \
+    "$CC_ARG" "$HOSTCC_ARG" "${DIAG_KMSG_FLAG[@]}" \
     -j"$(nproc)" Image Image.gz modules
   cp "$OUT/arch/arm64/boot/Image" "$DIST/Image-full"
   cp "$OUT/arch/arm64/boot/Image.gz" "$DIST/Image.gz"

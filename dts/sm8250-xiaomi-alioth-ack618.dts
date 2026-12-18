@@ -374,6 +374,7 @@
 		cont_splash_mem: framebuffer@9c000000 {
 			reg = <0x0 0x9c000000 0x0 0x2300000>;
 			no-map;
+			iommu-addresses = <&mdss 0x0 0x9c000000 0x0 0x2300000>;
 		};
 	};
 };

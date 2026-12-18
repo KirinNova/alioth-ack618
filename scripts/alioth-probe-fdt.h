@@ -81,10 +81,12 @@ static void __init alioth_patch_bootargs(void *tree, int chosen_node)
 	}
 
 	alioth_strip_arg(cmdline_buf, "console=ttynull");
+	alioth_append_arg(cmdline_buf, sizeof(cmdline_buf),
+			  " firmware_class.path=/vendor/firmware_mnt/image androidboot.boot_devices=soc/1d84000.ufshc printk.devkmsg=on");
 #ifdef ALIOTH_EMBED_CONSOLE
 	alioth_strip_arg(cmdline_buf, "console=ttyMSM0,115200n8");
 	alioth_append_arg(cmdline_buf, sizeof(cmdline_buf),
-			  " console=tty0 fbcon=font:TER16x32 loglevel=7 ignore_loglevel pd_ignore_unused clk_ignore_unused");
+			  " console=tty0 fbcon=font:TER16x32 loglevel=8 ignore_loglevel keep_bootcon pd_ignore_unused clk_ignore_unused");
 #else
 	alioth_append_arg(cmdline_buf, sizeof(cmdline_buf),
 			  " pd_ignore_unused clk_ignore_unused");
