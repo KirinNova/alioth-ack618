@@ -6,7 +6,7 @@ on:
       ack_branch:
         description: 'AOSP ACK 6.18 branch'
         required: false
-        default: 'android17-6.18'
+        default: 'android17-6.18-lts'
       dtb_only:
         description: 'Build DTBs only (~1 min)'
         type: boolean
@@ -63,7 +63,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: ${{ runner.temp }}/ack-6.18
-          key: ack-src-${{ inputs.ack_branch || 'android17-6.18-lts' }}-v1
+          key: ack-src-${{ inputs.ack_branch || 'android17-6.18-lts' }}-v2
 
       - name: Shallow-clone AOSP ACK 6.18
         if: steps.cache-src.outputs.cache-hit != 'true'
@@ -73,6 +73,12 @@ jobs:
           git clone --depth=1 --single-branch --branch "$ACK_BRANCH" \
             https://android.googlesource.com/kernel/common "$RUNNER_TEMP/ack-6.18"
           git -C "$RUNNER_TEMP/ack-6.18" --no-pager log -1 --oneline
+
+      - name: Reset cached ACK 6.18 source tree to clean HEAD
+        if: steps.cache-src.outputs.cache-hit == 'true'
+        run: |
+          git -C "$RUNNER_TEMP/ack-6.18" reset --hard HEAD
+          git -C "$RUNNER_TEMP/ack-6.18" clean -fd
 
       - name: Build ACK 6.18 Image (full + console embedded DTB) and alioth DTBs
         env:

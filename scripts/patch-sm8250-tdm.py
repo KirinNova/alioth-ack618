@@ -2,10 +2,10 @@
 """Configure TERTIARY_TDM_RX_0 backend in sound/soc/qcom/sm8250.c for Redmi K40 (alioth).
 
 Redmi K40's dual CS35L41 stereo amplifiers sit on TERTIARY_TDM_RX_0 (two 16-bit
-slots, DSP_A framing, inverted frame sync). Targets the ACK 6.18
-(android17-6.18) sm8250.c layout, which already has sm8250_snd_hw_params() and
-sm8250_be_ops wired, and works both before and after
-patch-sm8250-cs35l41.py has been applied.
+slots, DSP_A framing, inverted frame sync). Supports BOTH:
+  - android17-6.18-lts (where sm8250_snd_hw_params() was removed by the SoundWire refactor)
+  - android17-6.18     (where sm8250_snd_hw_params() already exists)
+Works cleanly both before and after patch-sm8250-cs35l41.py, and is idempotent.
 """
 import sys
 from pathlib import Path
@@ -73,19 +73,8 @@ if anchor_startup not in s:
     sys.exit(f"ERROR: Could not find sm8250_snd_startup default anchor in {p}")
 s = s.replace(anchor_startup, new_startup, 1)
 
-# 3. Add a TDM slot setup helper and call it from the existing
-#    sm8250_snd_hw_params() (ACK 6.18 already provides that function and wires
-#    it into sm8250_be_ops, so do not add a duplicate definition/initializer).
-hw_params_old = """static int sm8250_snd_hw_params(struct snd_pcm_substream *substream,
-\t\t\t\tstruct snd_pcm_hw_params *params)
-{
-\tstruct snd_soc_pcm_runtime *rtd = snd_soc_substream_to_rtd(substream);
-\tstruct snd_soc_dai *cpu_dai = snd_soc_rtd_to_cpu(rtd, 0);
-\tstruct sm8250_snd_data *pdata = snd_soc_card_get_drvdata(rtd->card);
-
-\treturn qcom_snd_sdw_hw_params(substream, params, &pdata->sruntime[cpu_dai->id]);
-}"""
-hw_params_new = """static int sm8250_snd_set_tdm_hw_params(struct snd_soc_pcm_runtime *rtd,
+# 3. Add TDM slot helper and hook it into sm8250_snd_hw_params()
+tdm_helper = """static int sm8250_snd_set_tdm_hw_params(struct snd_soc_pcm_runtime *rtd,
 \t\t\t\t\t      struct snd_soc_dai *cpu_dai)
 {
 \tunsigned int slot_offset[TDM_MAX_SLOTS];
@@ -135,7 +124,23 @@ hw_params_new = """static int sm8250_snd_set_tdm_hw_params(struct snd_soc_pcm_ru
 
 \treturn 0;
 }
+"""
 
+hw_params_existing = """static int sm8250_snd_hw_params(struct snd_pcm_substream *substream,
+\t\t\t\tstruct snd_pcm_hw_params *params)
+{
+\tstruct snd_soc_pcm_runtime *rtd = snd_soc_substream_to_rtd(substream);
+\tstruct snd_soc_dai *cpu_dai = snd_soc_rtd_to_cpu(rtd, 0);
+\tstruct sm8250_snd_data *pdata = snd_soc_card_get_drvdata(rtd->card);
+
+\treturn qcom_snd_sdw_hw_params(substream, params, &pdata->sruntime[cpu_dai->id]);
+}"""
+
+anchor_prepare = "static int sm8250_snd_prepare(struct snd_pcm_substream *substream)"
+
+if hw_params_existing in s:
+    # android17-6.18 layout: preserve qcom_snd_sdw_hw_params()
+    hw_params_wrapped = tdm_helper + """
 static int sm8250_snd_hw_params(struct snd_pcm_substream *substream,
 \t\t\t\tstruct snd_pcm_hw_params *params)
 {
@@ -150,11 +155,25 @@ static int sm8250_snd_hw_params(struct snd_pcm_substream *substream,
 
 \treturn qcom_snd_sdw_hw_params(substream, params, &pdata->sruntime[cpu_dai->id]);
 }"""
-if hw_params_old not in s:
-    sys.exit(f"ERROR: Could not find sm8250_snd_hw_params anchor in {p}")
-s = s.replace(hw_params_old, hw_params_new, 1)
+    s = s.replace(hw_params_existing, hw_params_wrapped, 1)
+elif anchor_prepare in s and "sm8250_snd_hw_params(" not in s:
+    # android17-6.18-lts layout: sm8250_snd_hw_params() does not exist yet
+    hw_params_lts = tdm_helper + """
+static int sm8250_snd_hw_params(struct snd_pcm_substream *substream,
+\t\t\t\tstruct snd_pcm_hw_params *params)
+{
+\tstruct snd_soc_pcm_runtime *rtd = snd_soc_substream_to_rtd(substream);
+\tstruct snd_soc_dai *cpu_dai = snd_soc_rtd_to_cpu(rtd, 0);
 
-# 4. Make sure sm8250_be_ops has the hw_params callback (no-op on stock ACK 6.18)
+\treturn sm8250_snd_set_tdm_hw_params(rtd, cpu_dai);
+}
+
+""" + anchor_prepare
+    s = s.replace(anchor_prepare, hw_params_lts, 1)
+else:
+    sys.exit(f"ERROR: Could not find sm8250_snd_hw_params or sm8250_snd_prepare anchor in {p}")
+
+# 4. Ensure sm8250_be_ops wires .hw_params = sm8250_snd_hw_params
 if ".hw_params = sm8250_snd_hw_params," not in s:
     anchor_ops = """static const struct snd_soc_ops sm8250_be_ops = {
 \t.startup = sm8250_snd_startup,"""
