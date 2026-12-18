@@ -14,7 +14,7 @@
 3. **音频与马达**：
    - 保留 `alioth` 实测双 **CS35L41**（`0x40` / `0x41`）与 **Tertiary TDM** 音频路由及 `patches/alioth/0026~0027` 补丁。
    - 保留 **AW8697** 线性马达驱动与 `init.ack618.rc` 中的 `IVibrator/vibratorfeature` 服务（适配澎湃OS 振动服务）。
-4. **澎湃OS 4 精简与适配（`overlay.d/`）**：
+4. **澎湃OS 4 精简与适配（`bakasu-module/`，SELinux Enforcing + BakaSU）**：
    - 移除小米 10 专属光学屏下指纹（FOD）高亮服务及 ColorOS/One UI 专属配置。
    - 保留 `CONFIG_ARM64_VA_BITS_39=y`、`EROFS`（LZMA/ZSTD）、`F2FS` inlinecrypt、`ashmem_compat`、`QSEECOM` 和 Mesa Turnip / ANGLE / SkiaVK 图形栈配置。
 
@@ -34,7 +34,6 @@
 python3 scripts/pack-alioth-boot.py \
   --base-boot stock_hyperos4_boot.img \
   --kernel dist/Image-full \
-  --overlay-dir overlay.d \
   --out-boot boot-alioth-ack618-test.img
 
 # 需要同步更新 vendor_boot 里的 DTB 时（否则只靠内核内嵌 DTB）：
@@ -43,14 +42,13 @@ python3 scripts/pack-alioth-boot.py \
   --base-vendor-boot stock_hyperos4_vendor_boot.img \
   --kernel dist/Image-full \
   --dtb dist/sm8250-xiaomi-alioth-ack618.dtb \
-  --overlay-dir overlay.d \
   --out-boot boot-alioth-ack618-test.img \
   --out-vendor-boot vendor_boot-alioth-ack618-test.img
 ```
 
-脚本会自动把 `overlay.d/init.ack618.rc` 和 `overlay.d/sbin/ack618-setup.sh`
-追加进 boot v3 的 ramdisk，这样 `ack618-setup.sh` 里的固件和 HWC/Turnip
-准备逻辑才会执行。`Image-console` 是串口/fbcon 调试版，可用来替换
+脚本默认保留原厂 boot v3 ramdisk（不再注入 Magisk `overlay.d/`），所有固件、HWC3-DRM/Turnip、
+SELinux Enforcing 策略（`sepolicy.rule`）与服务停用逻辑均由 `bakasu-module/` 下的
+`post-fs-data.sh` 与 `service.sh` 统一接管。`Image-console` 是串口/fbcon 调试版，可用来替换
 `--kernel` 定位早期启动问题。
 
 ### 第三步：仅从内存临时引导测试（不破坏原系统）
@@ -66,8 +64,8 @@ DTB 才需要刷写第二个镜像。
 
 ### 图形栈前提
 当前内核使用 mainline DRM/MSM + Turnip。要进 HyperOS 桌面，必须额外提供
-`android.hardware.composer.hwc3-service.drm`、`run-hwc3.sh` 和
-`vulkan.freedreno.so`（可放在 Magisk 模块的 `files/` 目录，脚本会自动发现
+`android.hardware.composer.hwc3-service.drm`（经 `patchelf` 注入 `RUNPATH` 直接挂载，无需 shell wrapper）、
+`hwc3-lib64/`（28 个 APEX 依赖库）和 `vulkan.freedreno.so`（均打包在 BakaSU 模块的 `files/` 目录，脚本会自动发现
 并部署到 `/data/vendor/display/hwc3`）。没有这些文件时，脚本会退回原厂
 composer；而原厂 composer 依赖 Qualcomm KGSL，当前内核未编入 KGSL，
 SurfaceFlinger 可能黑屏。脚本会把查找/部署结果写入

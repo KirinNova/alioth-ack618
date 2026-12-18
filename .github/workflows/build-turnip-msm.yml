@@ -1,4 +1,4 @@
-name: Build Mesa Turnip (MSM DRM) & Magisk GFX Module
+name: Build Mesa Turnip (MSM DRM) & BakaSU Module
 
 on:
   workflow_dispatch:
@@ -165,25 +165,26 @@ jobs:
           strings /tmp/mesa-build/src/freedreno/vulkan/libvulkan_freedreno.so | grep -E "tu_knl_drm_msm|msm_drm|/dev/dri/" | head -n 10 || true
 
           "${TC}/llvm-strip" -s /tmp/mesa-build/src/freedreno/vulkan/libvulkan_freedreno.so
-          cp /tmp/mesa-build/src/freedreno/vulkan/libvulkan_freedreno.so magisk-gfx-module/files/vulkan.freedreno.so
-          patchelf --set-soname vulkan.freedreno.so magisk-gfx-module/files/vulkan.freedreno.so
-          ls -lh magisk-gfx-module/files/vulkan.freedreno.so
+          cp /tmp/mesa-build/src/freedreno/vulkan/libvulkan_freedreno.so bakasu-module/files/vulkan.freedreno.so
+          patchelf --set-soname vulkan.freedreno.so bakasu-module/files/vulkan.freedreno.so
+          ls -lh bakasu-module/files/vulkan.freedreno.so
 
       - name: Fetch optional HWC3-DRM binary
         if: ${{ inputs.hwc3_url != '' }}
         run: |
-          curl -fL -o magisk-gfx-module/files/android.hardware.composer.hwc3-service.drm "${{ inputs.hwc3_url }}"
-          chmod 0755 magisk-gfx-module/files/android.hardware.composer.hwc3-service.drm
+          curl -fL -o bakasu-module/files/android.hardware.composer.hwc3-service.drm "${{ inputs.hwc3_url }}"
+          chmod 0755 bakasu-module/files/android.hardware.composer.hwc3-service.drm
+          patchelf --set-rpath '/data/vendor/display/hwc3/lib64:/vendor/lib64' bakasu-module/files/android.hardware.composer.hwc3-service.drm
 
-      - name: Package Magisk module zip
+      - name: Package BakaSU module zip
         run: |
-          (cd magisk-gfx-module && zip -r9 ../alioth_ack618_gfx.zip .)
-          ls -lh alioth_ack618_gfx.zip
+          (cd bakasu-module && zip -r9 ../alioth_ack618_bakasu_module.zip .)
+          ls -lh alioth_ack618_bakasu_module.zip
 
-      - name: Upload Magisk GFX module artifact
+      - name: Upload BakaSU module artifact
         uses: actions/upload-artifact@v4
         with:
-          name: alioth_ack618_gfx
+          name: alioth_ack618_bakasu_module
           path: |
-            alioth_ack618_gfx.zip
-            magisk-gfx-module/files/vulkan.freedreno.so
+            alioth_ack618_bakasu_module.zip
+            bakasu-module/files/vulkan.freedreno.so

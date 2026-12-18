@@ -177,7 +177,7 @@ def main():
     ap.add_argument("--base-vendor-boot", help="stock vendor_boot.img (vendor_boot v3)")
     ap.add_argument("--kernel", required=True, help="Image or Image.gz from the build")
     ap.add_argument("--dtb", help="hardened alioth DTB (required when --base-vendor-boot is used)")
-    ap.add_argument("--overlay-dir", default="overlay.d", help="overlay.d directory to append to the boot ramdisk")
+    ap.add_argument("--overlay-dir", default=None, help="optional overlay.d directory (disabled by default for BakaSU)")
     ap.add_argument("--no-overlay", action="store_true", help="keep the base boot ramdisk unchanged")
     ap.add_argument("--cmdline", help="override vendor_boot cmdline")
     ap.add_argument("--out-boot", "-o", default="boot-alioth-ack618.img")
@@ -192,7 +192,7 @@ def main():
         raise SystemExit("--kernel is not an uncompressed ARM64 Image")
 
     ramdisk = base["ramdisk"]
-    if not args.no_overlay:
+    if args.overlay_dir and not args.no_overlay:
         ramdisk = append_overlay(ramdisk, args.overlay_dir)
     write_boot_v3(base, kernel, ramdisk, args.out_boot)
 
