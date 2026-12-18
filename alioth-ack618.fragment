@@ -357,9 +357,9 @@ CONFIG_DRM_PANEL=y
 # CONFIG_RANDOMIZE_BASE is not set
 
 # Use bootloader cmdline cleanly (no gki_defconfig console=ttynull / kvm-arm.mode=protected / bootconfig)
-CONFIG_CMDLINE="earlycon console=ttyMSM0,115200n8 loglevel=7"
-CONFIG_CMDLINE_FROM_BOOTLOADER=y
-# CONFIG_CMDLINE_EXTEND is not set
+CONFIG_CMDLINE="earlycon=qcom_geni,0x00988000 console=ttyMSM0,115200n8 keep_bootcon ignore_loglevel loglevel=8"
+# CONFIG_CMDLINE_FROM_BOOTLOADER is not set
+CONFIG_CMDLINE_EXTEND=y
 # CONFIG_CMDLINE_FORCE is not set
 
 # SM8250 HyperOS / Android 17 bring-up alignment from lmi-6.18

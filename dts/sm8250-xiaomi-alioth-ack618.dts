@@ -51,7 +51,7 @@
 	qcom,board-id = <0 0>; /* Matches stock K40 vendor_boot base DTB */
 
 	aliases {
-		serial0 = &uart6;
+		serial0 = &uart2;
 		i2c2 = &i2c11;
 	};
 
@@ -1636,6 +1636,10 @@
 	};
 };
 
+&uart2 {
+	status = "okay";
+};
+
 &uart6 {
 	status = "okay";
 	/delete-node/ bluetooth;
@@ -1698,7 +1702,7 @@
 
 	qseecom@82400000 {
 		compatible = "qcom,qseecom";
-		reg = <0x0 0x82400000 0x0 0x3a00000>;
+		reg = <0x0 0x82400000 0x0 0x9600000>;
 		reg-names = "secapp-region";
 		memory-region = <&alioth_qseecom_mem>;
 		qseecom_mem = <&alioth_qseecom_mem>;

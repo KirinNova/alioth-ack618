@@ -17,7 +17,7 @@ static const u8 alioth_probe_dtb[SZ_256K] __initconst __aligned(8) = {
 };
 
 /* Unflattened device-tree properties keep pointers into this buffer. */
-static u8 alioth_probe_tree[SZ_256K] __aligned(8);
+static u8 alioth_probe_tree[SZ_256K] __aligned(PAGE_SIZE);
 
 static int __init alioth_copy_fdt_properties(const void *source, int source_node,
 					     void *target, int target_node)
@@ -66,7 +66,7 @@ static void __init alioth_append_arg(char *buf, size_t cap, const char *suffix)
 
 static void __init alioth_patch_bootargs(void *tree, int chosen_node)
 {
-	static char cmdline_buf[2048] __initdata;
+	static char cmdline_buf[4096] __initdata;
 	const char *orig;
 	int len = 0;
 
