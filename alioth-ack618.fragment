@@ -359,9 +359,11 @@ CONFIG_RANDOMIZE_BASE=y
 # CONFIG_EFI is not set
 # CONFIG_EFI_STUB is not set
 
-# Use bootloader / FDT chosen cmdline cleanly without forcing trailing console=ttyMSM0
+# Use bootloader / FDT chosen cmdline cleanly without forcing trailing console=ttyMSM0.
+# NOTE: an empty CONFIG_CMDLINE hides the CMDLINE_* choice in arm64 Kconfig
+# (it depends on CMDLINE != ""), so CMDLINE_FROM_BOOTLOADER cannot be selected
+# here; leaving CONFIG_CMDLINE empty has the same effect.
 CONFIG_CMDLINE=""
-CONFIG_CMDLINE_FROM_BOOTLOADER=y
 # CONFIG_CMDLINE_EXTEND is not set
 # CONFIG_CMDLINE_FORCE is not set
 
