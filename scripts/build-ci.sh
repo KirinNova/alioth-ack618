@@ -7,23 +7,23 @@ OUT="${OUT:-$REPO_ROOT/out-ci}"
 DIST="${DIST:-$REPO_ROOT/dist}"
 DTS_DIR="$SRC/arch/arm64/boot/dts/qcom"
 
+LD_ARGS=()
 if [ -n "${CLANG_DIR:-}" ] && [ -x "$CLANG_DIR/bin/clang" ]; then
   export PATH="$CLANG_DIR/bin:$PATH"
   LLVM_ARG="LLVM=$CLANG_DIR/bin/"
   CC_ARG="CC=ccache $CLANG_DIR/bin/clang"
   HOSTCC_ARG="HOSTCC=gcc"
   export LLVM="$CLANG_DIR/bin/"
+  chmod +x "$REPO_ROOT/scripts/ld-alioth"
+  LD_ARGS=("LD=$REPO_ROOT/scripts/ld-alioth")
   echo "=== Using AOSP prebuilt Clang: $("$CLANG_DIR/bin/clang" --version | head -1) ==="
 else
   LLVM_ARG="LLVM=1"
   CC_ARG="CC=ccache clang"
-  HOSTCC_ARG="HOSTCC=gcc"
+  HOSTCC_ARG="HOSTCC=ccache clang"
   export LLVM=""
   echo "=== Using system Clang: $(clang --version | head -1) ==="
 fi
-
-chmod +x "$REPO_ROOT/scripts/ld-alioth"
-LD_ARG="LD=$REPO_ROOT/scripts/ld-alioth"
 
 export PATH="/usr/lib/ccache:$PATH"
 export CCACHE_DIR="${CCACHE_DIR:-$HOME/.cache/ccache}"
@@ -164,6 +164,8 @@ cp "$REPO_ROOT/scripts/alioth-probe-fdt.h" "$SRC/arch/arm64/kernel/alioth-probe-
 python3 "$REPO_ROOT/scripts/patch-setup-fdt.py" "$SRC/arch/arm64/kernel/setup.c"
 echo "=== Applying SM8250 display handoff protection (dispcc no-init-park + orphan pclk0) ==="
 python3 "$REPO_ROOT/scripts/patch-sm8250-display-handoff.py" "$SRC"
+echo "=== Applying SM8250 qcom-pon crash-to-bootloader failsafe ==="
+python3 "$REPO_ROOT/scripts/patch-qcom-pon-failsafe.py" "$SRC/drivers/power/reset/qcom-pon.c"
 
 echo "=== Integrating BakaSU (KernelSU downstream, Tracepoint Syscall Redirect hook) ==="
 (cd "$SRC" && curl -LSs "https://raw.githubusercontent.com/Baka-SU/BakaSU/main/kernel/setup.sh" | bash -s main)
@@ -174,20 +176,24 @@ cp -r "$REPO_ROOT/firmware/." "$SRC/firmware/"
 
 echo "=== Configuring ACK 6.18 (gki_defconfig + alioth-ack618.fragment) ==="
 mkdir -p "$OUT" "$DIST"
-make -C "$SRC" O="$OUT" ARCH=arm64 "$LLVM_ARG" LLVM_IAS=1 "$LD_ARG" gki_defconfig
+make -C "$SRC" O="$OUT" ARCH=arm64 "$LLVM_ARG" LLVM_IAS=1 "${LD_ARGS[@]}" gki_defconfig
 "$SRC/scripts/kconfig/merge_config.sh" -m -O "$OUT" "$OUT/.config" "$REPO_ROOT/alioth-ack618.fragment"
-make -C "$SRC" O="$OUT" ARCH=arm64 "$LLVM_ARG" LLVM_IAS=1 "$LD_ARG" olddefconfig
+make -C "$SRC" O="$OUT" ARCH=arm64 "$LLVM_ARG" LLVM_IAS=1 "${LD_ARGS[@]}" olddefconfig
 
 echo "=== Verifying key configs are built-in (=y) ==="
-for sym in CONFIG_LTO_NONE CONFIG_ARM64_4K_PAGES CONFIG_ARM64_VA_BITS_39 CONFIG_RFKILL CONFIG_QRTR CONFIG_QRTR_SMD CONFIG_QRTR_MHI CONFIG_QCOM_IPCC CONFIG_PCI_PWRCTRL_PWRSEQ CONFIG_ATH11K_PCI CONFIG_BT_HCIUART CONFIG_RPMSG_QCOM_GLINK_SMEM CONFIG_PINCTRL_LPASS_LPI CONFIG_PINCTRL_SM8250_LPASS_LPI CONFIG_SND_SOC_QDSP6_Q6VOICE CONFIG_SND_SOC_QDSP6_Q6VOICE_DAI CONFIG_EROFS_FS CONFIG_F2FS_FS CONFIG_QCOM_INLINE_CRYPTO_ENGINE CONFIG_DRM_SIMPLEDRM CONFIG_FRAMEBUFFER_CONSOLE CONFIG_FONT_TER16x32 CONFIG_FB_DEVICE CONFIG_USB_DWC3_DUAL_ROLE CONFIG_KALLSYMS_ALL CONFIG_TRACEPOINTS CONFIG_HAVE_SYSCALL_TRACEPOINTS CONFIG_KPROBES CONFIG_KRETPROBES CONFIG_KSU CONFIG_KSU_TRACEPOINT_HOOK CONFIG_KSU_MULTI_MANAGER_SUPPORT; do
+for sym in CONFIG_LTO_NONE CONFIG_RELOCATABLE CONFIG_RANDOMIZE_BASE CONFIG_ARM_QCOM_CPUFREQ_HW CONFIG_CMDLINE_FROM_BOOTLOADER CONFIG_ARM64_4K_PAGES CONFIG_ARM64_VA_BITS_39 CONFIG_RFKILL CONFIG_QRTR CONFIG_QRTR_SMD CONFIG_QRTR_MHI CONFIG_QCOM_IPCC CONFIG_PCI_PWRCTRL_PWRSEQ CONFIG_ATH11K_PCI CONFIG_BT_HCIUART CONFIG_RPMSG_QCOM_GLINK_SMEM CONFIG_PINCTRL_LPASS_LPI CONFIG_PINCTRL_SM8250_LPASS_LPI CONFIG_SND_SOC_QDSP6_Q6VOICE CONFIG_SND_SOC_QDSP6_Q6VOICE_DAI CONFIG_EROFS_FS CONFIG_F2FS_FS CONFIG_QCOM_INLINE_CRYPTO_ENGINE CONFIG_DRM_SIMPLEDRM CONFIG_FRAMEBUFFER_CONSOLE CONFIG_FONT_TER16x32 CONFIG_FB_DEVICE CONFIG_USB_DWC3_DUAL_ROLE CONFIG_KALLSYMS_ALL CONFIG_TRACEPOINTS CONFIG_HAVE_SYSCALL_TRACEPOINTS CONFIG_KPROBES CONFIG_KRETPROBES CONFIG_KSU CONFIG_KSU_TRACEPOINT_HOOK CONFIG_KSU_MULTI_MANAGER_SUPPORT; do
   if ! grep -q "^${sym}=y$" "$OUT/.config"; then
     echo "ERROR: ${sym} is NOT =y in .config! Got: $(grep "^${sym}=" "$OUT/.config" || echo unset)"
     exit 1
   fi
 done
+if grep -q "^CONFIG_EFI=y$" "$OUT/.config"; then
+  echo "ERROR: CONFIG_EFI is still =y in .config! Expected unset for K40 ABL compatibility."
+  exit 1
+fi
 
 echo "=== Building DTB (with -@ for __symbols__ so ABL dtbo applies if flashed to vendor_boot) ==="
-make -C "$SRC" O="$OUT" ARCH=arm64 "$LLVM_ARG" LLVM_IAS=1 "$LD_ARG" DTC_FLAGS="-@" \
+make -C "$SRC" O="$OUT" ARCH=arm64 "$LLVM_ARG" LLVM_IAS=1 "${LD_ARGS[@]}" DTC_FLAGS="-@" \
   qcom/sm8250-xiaomi-alioth-ack618.dtb qcom/sm8250-xiaomi-alioth-ack618-console.dtb
 
 echo "=== Hardening both DTBs (9 shadow symbols + 3x msm-id + /memory + remove PSCI domain-idle-states) ==="
@@ -241,7 +247,7 @@ if [ "${DTB_ONLY:-0}" != "1" ]; then
   if [ "${ALIOTH_DIAG_KMSG:-1}" = "1" ]; then
     DIAG_KMSG_FLAG=("CFLAGS_n_null.o=-include $REPO_ROOT/scripts/alioth-diag-kmsg.c")
   fi
-  make -C "$SRC" O="$OUT" ARCH=arm64 "$LLVM_ARG" LLVM_IAS=1 "$LD_ARG" \
+  make -C "$SRC" O="$OUT" ARCH=arm64 "$LLVM_ARG" LLVM_IAS=1 "${LD_ARGS[@]}" \
     "$CC_ARG" "$HOSTCC_ARG" "${DIAG_KMSG_FLAG[@]}" \
     -j"$(nproc)" Image Image.gz modules
   cp "$OUT/arch/arm64/boot/Image" "$DIST/Image-full"
@@ -251,7 +257,7 @@ if [ "${DTB_ONLY:-0}" != "1" ]; then
   echo "=== [2/2] Relinking Console simpledrm+fbcon Image (embedded hardened console DTB) ==="
   render_dtb_inc "$DIST/sm8250-xiaomi-alioth-ack618-console.dtb"
   rm -f "$OUT/arch/arm64/kernel/setup.o"
-  make -C "$SRC" O="$OUT" ARCH=arm64 "$LLVM_ARG" LLVM_IAS=1 "$LD_ARG" \
+  make -C "$SRC" O="$OUT" ARCH=arm64 "$LLVM_ARG" LLVM_IAS=1 "${LD_ARGS[@]}" \
     "$CC_ARG" "$HOSTCC_ARG" \
     "CFLAGS_setup.o=-DALIOTH_EMBED_CONSOLE" \
     -j"$(nproc)" Image

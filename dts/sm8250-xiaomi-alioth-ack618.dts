@@ -250,12 +250,18 @@
 		 */
 		ramoops@b0000000 {
 			compatible = "ramoops";
-			reg = <0x0 0xb0000000 0x0 0x00100000>;
-			record-size = <0x40000>;
-			console-size = <0x80000>;
-			ftrace-size = <0x20000>;
-			pmsg-size = <0x20000>;
-			max-reason = <5>;	/* KMSG_DUMP_MAX */
+			reg = <0x0 0xb0000000 0x0 0x00400000>;
+			record-size = <0x0>;
+			console-size = <0x200000>;
+			pmsg-size = <0x200000>;
+			ecc-size = <0x0>;
+			no-map;
+		};
+
+		/* Matches K40 HyperOS 4 stock DTB disp_rdump_region (16 MiB no-map) */
+		disp_rdump_mem: disp-rdump@b0400000 {
+			reg = <0x0 0xb0400000 0x0 0x01000000>;
+			no-map;
 		};
 
 		xbl_aop_mem: xbl-aop@80600000 {
@@ -343,6 +349,7 @@
 
 		dfps_data_mem: dfps-data@9e300000 {
 			reg = <0x0 0x9e300000 0x0 0x00100000>;
+			no-map;
 		};
 
 		/*
