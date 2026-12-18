@@ -1,4 +1,4 @@
-name: Build Mesa Turnip (MSM DRM) & BakaSU Module
+name: Build Mesa Turnip (MSM DRM) & BakaSU Module (alioth)
 
 on:
   workflow_dispatch:
@@ -15,6 +15,10 @@ on:
         description: "Optional direct URL to prebuilt ARM64 android.hardware.composer.hwc3-service.drm"
         required: false
         default: ""
+      hwc3_apex_url:
+        description: "Optional direct URL to AOSP/LineageOS ARM64 com.android.hardware.graphics.composer.drm_hwcomposer.apex (extracts HWC3 + lib64/*.so)"
+        required: false
+        default: ""
 
 jobs:
   build-turnip-msm:
@@ -26,7 +30,7 @@ jobs:
       - name: Install build dependencies (Meson >= 1.7.0)
         run: |
           sudo apt-get update
-          sudo apt-get install -y ninja-build python3-pip python3-mako python3-yaml glslang-tools bison flex pkg-config cmake patchelf zip unzip curl git
+          sudo apt-get install -y ninja-build python3-pip python3-mako python3-yaml glslang-tools bison flex pkg-config cmake patchelf zip unzip curl git e2fsprogs
           python3 -m pip install --break-system-packages --upgrade "meson>=1.7.0"
           meson --version
 
@@ -87,56 +91,93 @@ jobs:
             -Dudev=false
           ninja -C /tmp/libdrm-build -j"$(nproc)" install
 
-      - name: Clone & patch Mesa (QCOM YUV + YV12 chroma stride)
+      - name: Clone & patch Mesa (QCOM YUV + YV12 chroma stride + SELinux Enforcing direct /dev/dri fallback)
         run: |
           git clone --depth=1 --branch "${{ inputs.mesa_ref || 'main' }}" https://gitlab.freedesktop.org/mesa/mesa.git /tmp/mesa
           python3 - << 'PYEOF'
+          import sys
           from pathlib import Path
 
           # 1. Recognize QCOM vendor NV12/UBWC formats (0x7FA30C04..0x7FA30C07) and YV12 YCbCr
           p = Path("/tmp/mesa/src/util/u_gralloc/u_gralloc_internal.c")
-          if p.exists():
-              s = p.read_text()
-              old = "   {HAL_PIXEL_FORMAT_YV12, YCrCb, 1, DRM_FORMAT_YVU420},\n"
-              new = (
-                  "   {HAL_PIXEL_FORMAT_YV12, YCrCb, 1, DRM_FORMAT_YVU420},\n"
-                  "   {HAL_PIXEL_FORMAT_YV12, YCbCr, 1, DRM_FORMAT_YUV420},\n"
-                  "   {0x7FA30C04, YCbCr, 2, DRM_FORMAT_NV12},\n"
-                  "   {0x7FA30C05, YCbCr, 2, DRM_FORMAT_NV12},\n"
-                  "   {0x7FA30C06, YCbCr, 2, DRM_FORMAT_NV12},\n"
-                  "   {0x7FA30C07, YCbCr, 2, DRM_FORMAT_NV12},\n"
-              )
-              if old in s and "0x7FA30C04" not in s:
-                  p.write_text(s.replace(old, new, 1))
-                  print("Patched u_gralloc_internal.c for QCOM YUV formats")
+          s = p.read_text(encoding="utf-8")
+          old = "   {HAL_PIXEL_FORMAT_YV12, YCrCb, 1, DRM_FORMAT_YVU420},\n"
+          new = (
+              "   {HAL_PIXEL_FORMAT_YV12, YCrCb, 1, DRM_FORMAT_YVU420},\n"
+              "   {HAL_PIXEL_FORMAT_YV12, YCbCr, 1, DRM_FORMAT_YUV420},\n"
+              "   {0x7FA30C04, YCbCr, 2, DRM_FORMAT_NV12},\n"
+              "   {0x7FA30C05, YCbCr, 2, DRM_FORMAT_NV12},\n"
+              "   {0x7FA30C06, YCbCr, 2, DRM_FORMAT_NV12},\n"
+              "   {0x7FA30C07, YCbCr, 2, DRM_FORMAT_NV12},\n"
+          )
+          if "0x7FA30C04" not in s:
+              if old not in s:
+                  sys.exit("ERROR: droid_yuv_formats anchor not found in u_gralloc_internal.c")
+              p.write_text(s.replace(old, new, 1), encoding="utf-8")
+              print("Patched u_gralloc_internal.c for QCOM YUV formats")
 
           # 2. Do not hard-fail linear explicit_layout on 16-byte-aligned YV12 chroma pitch
           p2 = Path("/tmp/mesa/src/freedreno/fdl/fd6_layout.c")
-          if p2.exists():
-              s2 = p2.read_text()
-              old2 = (
-                  "   if (explicit_layout) {\n"
-                  "      offset = explicit_layout->offset;\n"
-                  "      layout->pitch0 = explicit_layout->pitch;\n"
-                  "      if (align(layout->pitch0, 1 << layout->pitchalign) != layout->pitch0)\n"
-                  "         return false;\n"
-                  "   }\n"
-              )
-              new2 = (
-                  "   if (explicit_layout) {\n"
-                  "      offset = explicit_layout->offset;\n"
-                  "      layout->pitch0 = explicit_layout->pitch;\n"
-                  "      if (align(layout->pitch0, 1 << layout->pitchalign) != layout->pitch0) {\n"
-                  "         if (layout->tile_mode == TILE6_LINEAR)\n"
-                  "            layout->pitch0 = align(layout->pitch0, 1 << layout->pitchalign);\n"
-                  "         else\n"
-                  "            return false;\n"
-                  "      }\n"
-                  "   }\n"
-              )
-              if old2 in s2:
-                  p2.write_text(s2.replace(old2, new2, 1))
-                  print("Patched fd6_layout.c for linear YV12 chroma pitch")
+          s2 = p2.read_text(encoding="utf-8")
+          old2 = (
+              "   if (explicit_layout) {\n"
+              "      offset = explicit_layout->offset;\n"
+              "      layout->pitch0 = explicit_layout->pitch;\n"
+              "      if (align(layout->pitch0, 1 << layout->pitchalign) != layout->pitch0)\n"
+              "         return false;\n"
+              "   }\n"
+          )
+          new2 = (
+              "   if (explicit_layout) {\n"
+              "      offset = explicit_layout->offset;\n"
+              "      layout->pitch0 = explicit_layout->pitch;\n"
+              "      if (align(layout->pitch0, 1 << layout->pitchalign) != layout->pitch0) {\n"
+              "         if (layout->tile_mode == TILE6_LINEAR)\n"
+              "            layout->pitch0 = align(layout->pitch0, 1 << layout->pitchalign);\n"
+              "         else\n"
+              "            return false;\n"
+              "      }\n"
+              "   }\n"
+          )
+          if "layout->tile_mode == TILE6_LINEAR" not in s2:
+              if old2 not in s2:
+                  sys.exit("ERROR: explicit_layout anchor not found in fd6_layout.c")
+              p2.write_text(s2.replace(old2, new2, 1), encoding="utf-8")
+              print("Patched fd6_layout.c for linear YV12 chroma pitch")
+
+          # 3. SELinux Enforcing fallback in vk_instance.c when opendir("/dev/dri") is denied
+          p3 = Path("/tmp/mesa/src/vulkan/runtime/vk_instance.c")
+          s3 = p3.read_text(encoding="utf-8")
+          old3 = "   if (max_devices < 1)\n      return VK_SUCCESS;\n"
+          new3 = (
+              "   if (max_devices < 1) {\n"
+              "      /* SELinux Enforcing fallback: probe /dev/dri/renderD128 directly without opendir */\n"
+              "      static char *const card_candidates[2] = { \"/dev/dri/card0\", \"/dev/dri/card1\" };\n"
+              "      for (unsigned idx = 0; idx < 2; idx++) {\n"
+              "         char *paths[DRM_NODE_MAX] = {\n"
+              "            [DRM_NODE_PRIMARY] = card_candidates[idx],\n"
+              "            [DRM_NODE_RENDER] = \"/dev/dri/renderD128\",\n"
+              "         };\n"
+              "         drmDevice candidate = {\n"
+              "            .nodes = paths,\n"
+              "            .available_nodes = (1 << DRM_NODE_PRIMARY) | (1 << DRM_NODE_RENDER),\n"
+              "            .bustype = DRM_BUS_PLATFORM,\n"
+              "         };\n"
+              "         struct vk_physical_device *gpu = NULL;\n"
+              "         VkResult r = instance->physical_devices.try_create_for_drm(instance, &candidate, &gpu);\n"
+              "         if (r == VK_SUCCESS) {\n"
+              "            list_addtail(&gpu->link, &instance->physical_devices.list);\n"
+              "            return VK_SUCCESS;\n"
+              "         }\n"
+              "      }\n"
+              "      return VK_SUCCESS;\n"
+              "   }\n"
+          )
+          if "SELinux Enforcing fallback" not in s3:
+              if old3 not in s3:
+                  sys.exit("ERROR: max_devices < 1 anchor not found in vk_instance.c")
+              p3.write_text(s3.replace(old3, new3, 1), encoding="utf-8")
+              print("Patched vk_instance.c for SELinux Enforcing direct /dev/dri fallback")
           PYEOF
 
       - name: Configure and build Mesa Turnip (freedreno-kmds=msm)
@@ -169,22 +210,56 @@ jobs:
           patchelf --set-soname vulkan.freedreno.so bakasu-module/files/vulkan.freedreno.so
           ls -lh bakasu-module/files/vulkan.freedreno.so
 
-      - name: Fetch optional HWC3-DRM binary
-        if: ${{ inputs.hwc3_url != '' }}
+      - name: Build AW8697 Vibrator HAL (tools/umi-vibrator-hal.cpp)
         run: |
-          curl -fL -o bakasu-module/files/android.hardware.composer.hwc3-service.drm "${{ inputs.hwc3_url }}"
-          chmod 0755 bakasu-module/files/android.hardware.composer.hwc3-service.drm
-          patchelf --set-rpath '/data/vendor/display/hwc3/lib64:/vendor/lib64' bakasu-module/files/android.hardware.composer.hwc3-service.drm
+          TC="${ANDROID_NDK_HOME}/toolchains/llvm/prebuilt/linux-x86_64/bin"
+          "${TC}/aarch64-linux-android31-clang++" -O2 -std=c++17 -Wall -Wextra \
+            -static-libstdc++ tools/umi-vibrator-hal.cpp \
+            -lbinder_ndk -llog -pthread \
+            -o bakasu-module/files/alioth-vibrator-hal
+          "${TC}/llvm-strip" bakasu-module/files/alioth-vibrator-hal
+          chmod 0755 bakasu-module/files/alioth-vibrator-hal
+          ls -lh bakasu-module/files/alioth-vibrator-hal
 
-      - name: Package BakaSU module zip
+      - name: Fetch optional HWC3-DRM binary or APEX
+        if: ${{ inputs.hwc3_url != '' || inputs.hwc3_apex_url != '' }}
         run: |
+          if [ -n "${{ inputs.hwc3_apex_url }}" ]; then
+            mkdir -p /tmp/hwc3_apex /tmp/hwc3_out bakasu-module/files/hwc3-lib64
+            curl -fL -o /tmp/hwc3_apex/hwc3.apex "${{ inputs.hwc3_apex_url }}"
+            unzip -q -o /tmp/hwc3_apex/hwc3.apex -d /tmp/hwc3_apex
+            if [ -f /tmp/hwc3_apex/apex_payload.img ]; then
+              debugfs -R "rdump / /tmp/hwc3_out" /tmp/hwc3_apex/apex_payload.img
+              find /tmp/hwc3_out -name "android.hardware.composer.hwc3-service.drm" -exec cp -f {} bakasu-module/files/android.hardware.composer.hwc3-service.drm \;
+              find /tmp/hwc3_out -path "*/lib64/*.so" -exec cp -f {} bakasu-module/files/hwc3-lib64/ \;
+            fi
+          fi
+          if [ -n "${{ inputs.hwc3_url }}" ]; then
+            curl -fL -o bakasu-module/files/android.hardware.composer.hwc3-service.drm "${{ inputs.hwc3_url }}"
+          fi
+          if [ -f bakasu-module/files/android.hardware.composer.hwc3-service.drm ]; then
+            chmod 0755 bakasu-module/files/android.hardware.composer.hwc3-service.drm
+            patchelf --set-rpath '/data/vendor/display/hwc3/lib64:/vendor/lib64' bakasu-module/files/android.hardware.composer.hwc3-service.drm
+          fi
+          if [ -d bakasu-module/files/hwc3-lib64 ]; then
+            for so in bakasu-module/files/hwc3-lib64/*.so; do
+              [ -f "$so" ] && patchelf --set-rpath '/data/vendor/display/hwc3/lib64:/vendor/lib64' "$so" || true
+            done
+          fi
+
+      - name: Package standalone boot.img payload & optional BakaSU zip
+        run: |
+          tar -czf alioth_standalone_payload.tar.gz -C bakasu-module --exclude=firmware .
           (cd bakasu-module && zip -r9 ../alioth_ack618_bakasu_module.zip .)
-          ls -lh alioth_ack618_bakasu_module.zip
+          ls -lh alioth_standalone_payload.tar.gz alioth_ack618_bakasu_module.zip
 
-      - name: Upload BakaSU module artifact
+      - name: Upload standalone payload & BakaSU artifact
         uses: actions/upload-artifact@v4
         with:
-          name: alioth_ack618_bakasu_module
+          name: alioth_ack618_standalone_payload
           path: |
+            alioth_standalone_payload.tar.gz
             alioth_ack618_bakasu_module.zip
+            ramdisk/alioth-init-wrap
             bakasu-module/files/vulkan.freedreno.so
+            bakasu-module/files/alioth-vibrator-hal

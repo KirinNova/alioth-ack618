@@ -357,7 +357,7 @@ CONFIG_DRM_PANEL=y
 # CONFIG_RANDOMIZE_BASE is not set
 
 # Use bootloader cmdline cleanly (no gki_defconfig console=ttynull / kvm-arm.mode=protected / bootconfig)
-CONFIG_CMDLINE="earlycon=qcom_geni,0x00988000 console=ttyMSM0,115200n8 keep_bootcon ignore_loglevel loglevel=8"
+CONFIG_CMDLINE="console=ttyMSM0,115200n8 loglevel=6"
 # CONFIG_CMDLINE_FROM_BOOTLOADER is not set
 CONFIG_CMDLINE_EXTEND=y
 # CONFIG_CMDLINE_FORCE is not set
@@ -380,3 +380,8 @@ CONFIG_KSU=y
 CONFIG_KSU_TRACEPOINT_HOOK=y
 CONFIG_KSU_MULTI_MANAGER_SUPPORT=y
 # CONFIG_KSU_DEBUG is not set
+
+# Built-in Adreno 650 GPU & Wi-Fi regulatory firmware (embedded directly in kernel Image)
+CONFIG_FW_LOADER=y
+CONFIG_EXTRA_FIRMWARE="a650_gmu.bin a650_sqe.fw a650_zap.b00 a650_zap.b01 a650_zap.b02 a650_zap.mdt qcom/a650_gmu.bin qcom/a650_sqe.fw regulatory.db regulatory.db.p7s"
+CONFIG_EXTRA_FIRMWARE_DIR="firmware"

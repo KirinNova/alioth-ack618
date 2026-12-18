@@ -2,7 +2,9 @@
 # Mainline DRM HWC3 + Mesa Turnip (MSM DRM) on HyperOS 4 (loaded by BakaSU / KernelSU)
 # Keeps SELinux 100% Enforcing (NO permissive mode).
 
-# 1. HWC3-DRM (hal_graphics_composer_default) access to DRM/KMS & staged APEX libs
+# 1. HWC3-DRM (hal_graphics_composer_default) access to DRM/KMS, /dev/dri dir, backlight & staged APEX libs
+allow hal_graphics_composer_default device dir { search getattr open read }
+allow hal_graphics_composer_default graphics_device dir { search getattr open read }
 allow hal_graphics_composer_default graphics_device chr_file { open read write ioctl map getattr }
 allow hal_graphics_composer_default gpu_device chr_file { open read write ioctl map getattr }
 allow hal_graphics_composer_default vendor_data_file dir { search getattr open read }
@@ -12,16 +14,28 @@ allow hal_graphics_composer_default same_process_hal_file file { open read getat
 allow hal_graphics_composer_default vendor_configs_file file { open read getattr map }
 allow hal_graphics_composer_default dmabuf_system_heap_device chr_file { open read write ioctl getattr }
 allow hal_graphics_composer_default ion_device chr_file { open read write ioctl getattr }
+allow hal_graphics_composer_default sysfs dir { search getattr open read }
+allow hal_graphics_composer_default sysfs file { open read getattr }
+allow hal_graphics_composer_default sysfs_leds file { open read write getattr }
 
 # 2. SurfaceFlinger, BootAnim, Allocator, SystemServer, & Apps access to Turnip /dev/dri/renderD128 & DMA-BUF
+allow surfaceflinger device dir { search getattr }
+allow surfaceflinger graphics_device dir { search getattr }
 allow surfaceflinger gpu_device chr_file { open read write ioctl map getattr }
 allow surfaceflinger graphics_device chr_file { open read write ioctl map getattr }
 allow surfaceflinger same_process_hal_file file { open read getattr map execute }
 allow surfaceflinger dmabuf_system_heap_device chr_file { open read write ioctl getattr }
+allow bootanim device dir { search getattr }
+allow bootanim graphics_device dir { search getattr }
 allow bootanim gpu_device chr_file { open read write ioctl map getattr }
 allow bootanim same_process_hal_file file { open read getattr map execute }
 allow hal_graphics_allocator_default dmabuf_system_heap_device chr_file { open read write ioctl getattr }
 allow hal_graphics_allocator_default ion_device chr_file { open read write ioctl getattr }
+allow system_server device dir { search getattr }
+allow system_server graphics_device dir { search getattr }
 allow system_server gpu_device chr_file { open read write ioctl map getattr }
+allow system_server same_process_hal_file file { open read getattr map execute }
+allow appdomain device dir { search getattr }
+allow appdomain graphics_device dir { search getattr }
 allow appdomain gpu_device chr_file { open read write ioctl map getattr }
 allow appdomain same_process_hal_file file { open read getattr map execute }

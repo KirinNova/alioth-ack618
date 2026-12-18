@@ -81,6 +81,7 @@ grep -q "mhi_satellite.o" "$SRC/drivers/bus/mhi/host/Makefile" || \
   echo 'obj-$(CONFIG_MHI_BUS) += mhi_satellite.o' >> "$SRC/drivers/bus/mhi/host/Makefile"
 
 python3 "$REPO_ROOT/scripts/patch-sm8250-cs35l41.py" "$SRC/sound/soc/qcom/sm8250.c"
+python3 "$REPO_ROOT/scripts/patch-sm8250-tdm.py" "$SRC/sound/soc/qcom/sm8250.c"
 python3 "$REPO_ROOT/scripts/patch-q6asm-period.py" "$SRC/sound/soc/qcom/qdsp6/q6asm-dai.c"
 python3 "$REPO_ROOT/scripts/patch-ath11k-regd.py" "$SRC/drivers/net/wireless/ath/ath11k/wmi.c"
 
@@ -166,6 +167,10 @@ python3 "$REPO_ROOT/scripts/patch-sm8250-display-handoff.py" "$SRC"
 
 echo "=== Integrating BakaSU (KernelSU downstream, Tracepoint Syscall Redirect hook) ==="
 (cd "$SRC" && curl -LSs "https://raw.githubusercontent.com/Baka-SU/BakaSU/main/kernel/setup.sh" | bash -s main)
+
+echo "=== Staging built-in Adreno 650 & regulatory.db firmware into $SRC/firmware ==="
+mkdir -p "$SRC/firmware"
+cp -r "$REPO_ROOT/firmware/." "$SRC/firmware/"
 
 echo "=== Configuring ACK 6.18 (gki_defconfig + alioth-ack618.fragment) ==="
 mkdir -p "$OUT" "$DIST"

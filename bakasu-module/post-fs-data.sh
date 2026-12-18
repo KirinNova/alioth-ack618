@@ -33,12 +33,16 @@ set_ro_prop() {
 echo 1048576 > /proc/sys/vm/max_map_count 2>/dev/null || true
 echo 131072 > /proc/sys/kernel/threads-max 2>/dev/null || true
 
-set_ro_prop ro.hardware.egl angle
-set_ro_prop ro.hwui.use_vulkan true
-set_ro_prop debug.hwui.renderer skiavk
-set_ro_prop debug.renderengine.backend skiavk
-set_ro_prop persist.graphics.egl angle
-set_ro_prop debug.angle.backend vulkan
+if [ -f "$MODDIR/files/vulkan.freedreno.so" ]; then
+    set_ro_prop ro.hardware.egl angle
+    set_ro_prop ro.hwui.use_vulkan true
+    set_ro_prop debug.hwui.renderer skiavk
+    set_ro_prop debug.renderengine.backend skiavk
+    set_ro_prop persist.graphics.egl angle
+    set_ro_prop debug.angle.backend vulkan
+else
+    echo "ERROR: $MODDIR/files/vulkan.freedreno.so missing! Skipping ANGLE/SkiaVK props (SurfaceFlinger requires Turnip MSM on mainline DRM)." >> "$LOG"
+fi
 set_ro_prop vendor.gralloc.disable_ubwc 1
 set_ro_prop debug.gralloc.gfx_ubwc_disable 1
 set_ro_prop service.sf.prime_shader_cache 0
@@ -111,7 +115,7 @@ chmod 0755 /data/vendor/display "$STAGE" "$STAGE/lib64" 2>/dev/null || true
 chown system:graphics "$STAGE" "$STAGE/lib64" 2>/dev/null || true
 chcon u:object_r:vendor_file:s0 "$STAGE" "$STAGE/lib64" 2>/dev/null || true
 
-if [ -f "$MODDIR/files/hwc3-drm.xml" ]; then
+if [ -f "$MODDIR/files/hwc3-drm.xml" ] && [ -f "$MODDIR/files/android.hardware.composer.hwc3-service.drm" ]; then
     COMPOSER_XML=""
     for cand in \
         /vendor/etc/vintf/manifest/vendor.qti.hardware.display.composer-service.xml \
@@ -166,6 +170,8 @@ if [ -f "$MODDIR/files/android.hardware.composer.hwc3-service.drm" ]; then
         mount --bind "$STAGE/hwc3-drm" "$COMPOSER_BIN" 2>>"$LOG"
         echo "Deployed HWC3-DRM ELF directly -> $COMPOSER_BIN" >> "$LOG"
     fi
+else
+    echo "ERROR: $MODDIR/files/android.hardware.composer.hwc3-service.drm missing! Skipping HWC3-DRM & VINTF manifest override." >> "$LOG"
 fi
 
 if [ -f "$MODDIR/files/vulkan.freedreno.so" ]; then
@@ -221,7 +227,7 @@ if [ -f /vendor/firmware/cs35l41-dsp1-spk-prot-revb2.wmfw ]; then
 fi
 
 [ -d /vendor/firmware_mnt/image/sdx55m ] && ln -sfn /vendor/firmware_mnt/image/sdx55m /data/vendor/firmware/update/qcom/sdx55m
-for f in /vendor/firmware/a650_* /vendor/firmware/qcom/a650_* /vendor/firmware_mnt/image/a650_*; do
+for f in "$MODDIR/files/firmware"/a650_* /vendor/firmware/a650_* /vendor/firmware/qcom/a650_* /vendor/firmware_mnt/image/a650_*; do
     [ -f "$f" ] || continue
     base=$(basename "$f")
     cp -f "$f" "/data/vendor/firmware/update/$base" && chmod 0644 "/data/vendor/firmware/update/$base"
@@ -241,7 +247,11 @@ touch /dev/wlan && chmod 0666 /dev/wlan
 set_ro_prop wlan.driver.status ok
 
 for rf in regulatory.db regulatory.db.p7s; do
-    [ -f "/vendor/firmware/$rf" ] && [ ! -f "/data/vendor/firmware/update/$rf" ] && cp -f "/vendor/firmware/$rf" "/data/vendor/firmware/update/$rf" && chmod 0644 "/data/vendor/firmware/update/$rf"
+    if [ -f "/vendor/firmware/$rf" ] && [ ! -f "/data/vendor/firmware/update/$rf" ]; then
+        cp -f "/vendor/firmware/$rf" "/data/vendor/firmware/update/$rf" && chmod 0644 "/data/vendor/firmware/update/$rf"
+    elif [ -f "$MODDIR/files/firmware/$rf" ] && [ ! -f "/data/vendor/firmware/update/$rf" ]; then
+        cp -f "$MODDIR/files/firmware/$rf" "/data/vendor/firmware/update/$rf" && chmod 0644 "/data/vendor/firmware/update/$rf"
+    fi
 done
 [ -f /data/vendor/firmware/update/regulatory.db ] && iw reg reload 2>>"$LOG" || true
 

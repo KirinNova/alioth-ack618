@@ -1,13 +1,18 @@
 #!/usr/bin/env python3
-"""Assemble a fastboot-bootable Android boot v3 image for alioth ACK 6.18.
+"""Assemble a fastboot-bootable Android boot v3 image for Redmi K40 (alioth) ACK 6.18.
 
-The packed boot image contains:
-  * a raw ARM64 Image (embedded alioth DTB loader included),
-  * the original boot ramdisk plus an appended gzip CPIO archive carrying
-    overlay.d/init.ack618.rc and overlay.d/sbin/ack618-setup.sh.
+Supports two modes (100% Magisk-free, strictly SELinux Enforcing):
+  1. Kernel-only mode (default):
+       Replaces only the ARM64 Image (with embedded hardened alioth DTB +
+       CONFIG_EXTRA_FIRMWARE) while keeping the stock boot v3 ramdisk untouched.
+  2. Zero-module standalone boot.img mode (--standalone-payload <dir>):
+       Repacks the stock boot v3 ramdisk by renaming stock /init -> /init.stock,
+       installing the static ARM64 ramdisk/alioth-init-wrap as /init, and
+       embedding /alioth_payload/* (Turnip, HWC3-DRM, sepolicy.rule, scripts)
+       directly inside boot.img so no separate BakaSU module zip is needed.
 
-The optional vendor_boot output replaces the vendor ramdisk DTB while keeping
-the stock vendor ramdisk and cmdline.  DTB hardening itself is done by CI.
+The optional --base-vendor-boot output updates the vendor_boot DTB while keeping
+the stock vendor ramdisk and cmdline.
 """
 import argparse
 import gzip
@@ -18,6 +23,7 @@ import sys
 from pathlib import Path
 
 PAGE = 4096
+MAX_BOOT_V3_BYTES = 128 * 1024 * 1024  # Redmi K40 (alioth) 128 MiB boot partition
 
 
 def align(n, a=PAGE):
@@ -53,10 +59,12 @@ def read_boot_v3(path):
     }
 
 
-def cpio_entry(name, data, mode, ino):
-    name_b = name.encode() + b"\0"
-    fields = (ino, mode, 0, 0, 1, 0, len(data), 0, 0, 0, 0, len(name_b), 0)
-    hdr = b"070701" + b"".join(f"{v:08x}".encode() for v in fields)
+def cpio_entry(name, data, mode, ino, uid=0, gid=0, nlink=1, mtime=0,
+               devmajor=0, devminor=0, rdevmajor=0, rdevminor=0):
+    name_b = name.encode("utf-8") + b"\0"
+    fields = (ino, mode, uid, gid, nlink, mtime, len(data),
+              devmajor, devminor, rdevmajor, rdevminor, len(name_b), 0)
+    hdr = b"070701" + b"".join(f"{v:08x}".encode("ascii") for v in fields)
     out = hdr + name_b
     out += b"\0" * (-len(out) % 4)
     out += data
@@ -64,58 +72,129 @@ def cpio_entry(name, data, mode, ino):
     return out
 
 
-def make_overlay_cpio(overlay_dir):
-    root = Path(overlay_dir)
-    if not root.is_dir():
-        raise SystemExit(f"overlay directory not found: {overlay_dir}")
+def parse_newc_cpio(raw):
+    """Parse one or more concatenated SVR4 newc CPIO archives into entry dicts."""
     entries = []
+    pos = 0
+    n = len(raw)
+    while pos + 110 <= n:
+        # Skip trailing NUL padding between concatenated CPIO members
+        while pos < n and raw[pos] == 0:
+            pos += 1
+        if pos + 110 > n:
+            break
+        magic = raw[pos:pos + 6]
+        if magic not in (b"070701", b"070702"):
+            raise SystemExit(f"Unsupported CPIO magic at offset {pos}: {magic!r}")
+        vals = [int(raw[pos + 6 + i * 8:pos + 14 + i * 8], 16) for i in range(13)]
+        (ino, mode, uid, gid, nlink, mtime, filesize,
+         devmaj, devmin, rdevmaj, rdevmin, namesize, _check) = vals
+        name_start = pos + 110
+        name_end = name_start + namesize
+        name = raw[name_start:name_end].rstrip(b"\0").decode("utf-8", errors="surrogateescape")
+        data_start = (name_end + 3) & ~3
+        data_end = data_start + filesize
+        data = raw[data_start:data_end]
+        pos = (data_end + 3) & ~3
+        if name == "TRAILER!!!":
+            continue
+        entries.append({
+            "name": name, "data": data, "mode": mode, "uid": uid, "gid": gid,
+            "nlink": nlink, "mtime": mtime, "devmaj": devmaj, "devmin": devmin,
+            "rdevmaj": rdevmaj, "rdevmin": rdevmin,
+        })
+    return entries
+
+
+def inject_standalone_payload(ramdisk, payload_dir, init_wrap_path):
+    """Rename stock /init -> /init.stock, install static alioth-init-wrap as /init,
+    and pack payload_dir into /alioth_payload/ inside the boot v3 ramdisk."""
+    payload_root = Path(payload_dir)
+    if not payload_root.is_dir():
+        raise SystemExit(f"Standalone payload directory not found: {payload_dir}")
+    init_wrap = Path(init_wrap_path)
+    if not init_wrap.is_file():
+        raise SystemExit(f"Static ARM64 init wrapper not found: {init_wrap}")
+    wrap_bytes = init_wrap.read_bytes()
+    if wrap_bytes[:4] != b"\x7fELF":
+        raise SystemExit(f"{init_wrap}: not a valid ELF binary")
+
+    was_gzip = gzip_magic(ramdisk)
+    raw_cpio = gzip.decompress(ramdisk) if was_gzip else ramdisk
+    entries = parse_newc_cpio(raw_cpio)
+
+    # Rename stock /init -> /init.stock (idempotent if already renamed)
+    has_stock_init = any(e["name"] in ("init.stock", "./init.stock") for e in entries)
+    renamed = False
+    cleaned = []
+    for e in entries:
+        nm = e["name"].lstrip("./")
+        if nm == "alioth_payload" or nm.startswith("alioth_payload/"):
+            continue
+        if nm == "init" and not has_stock_init:
+            e["name"] = "init.stock"
+            renamed = True
+        elif nm == "init" and has_stock_init:
+            continue
+        cleaned.append(e)
+
+    if not renamed and not has_stock_init:
+        print("NOTE: stock boot v3 ramdisk has no /init (vendor_boot carries /init); "
+              "staging /alioth_payload without wrapping /init.", file=sys.stderr)
+    else:
+        cleaned.append({
+            "name": "init", "data": wrap_bytes, "mode": stat.S_IFREG | 0o755,
+            "uid": 0, "gid": 0, "nlink": 1, "mtime": 0,
+            "devmaj": 0, "devmin": 0, "rdevmaj": 0, "rdevmin": 0,
+        })
+
+    # Add /alioth_payload tree (skip redundant firmware/ since kernel has CONFIG_EXTRA_FIRMWARE)
     seen_dirs = set()
 
-    def add_dir(path):
-        if path in seen_dirs:
+    def ensure_dir(rel_dir):
+        if rel_dir in seen_dirs:
             return
-        seen_dirs.add(path)
-        entries.append((path, b"", 0o040755))
+        parent = os.path.dirname(rel_dir)
+        if parent:
+            ensure_dir(parent)
+        seen_dirs.add(rel_dir)
+        cleaned.append({
+            "name": rel_dir, "data": b"", "mode": stat.S_IFDIR | 0o755,
+            "uid": 0, "gid": 0, "nlink": 2, "mtime": 0,
+            "devmaj": 0, "devmin": 0, "rdevmaj": 0, "rdevmin": 0,
+        })
 
-    all_files = []
-    for dirpath, dirnames, filenames in os.walk(root):
-        dirnames.sort()
-        for name in sorted(filenames):
-            src = Path(dirpath) / name
-            rel = src.relative_to(root).as_posix()
-            arc = "overlay.d/" + rel
-            parent = os.path.dirname(arc)
-            while parent and parent != "overlay.d" and parent not in seen_dirs:
-                add_dir(parent)
-                parent = os.path.dirname(parent)
-            add_dir("overlay.d")
-            if '/' in rel:
-                add_dir("overlay.d/" + os.path.dirname(rel))
-            all_files.append((arc, src))
-
-    # Put parents before children and directories before files.
-    dirs = sorted(entries, key=lambda e: (e[0].count("/"), len(e[0])))
-    ordered = list(dirs)
-    for arc, src in all_files:
-        mode = stat.S_IFREG | (src.stat().st_mode & 0o7777)
-        ordered.append((arc, src.read_bytes(), mode))
+    ensure_dir("alioth_payload")
+    added_files = 0
+    for dirpath, dirnames, filenames in os.walk(payload_root):
+        dirnames[:] = sorted(d for d in dirnames if d != "firmware")
+        for fname in sorted(filenames):
+            src = Path(dirpath) / fname
+            rel = src.relative_to(payload_root).as_posix()
+            arc = "alioth_payload/" + rel
+            ensure_dir(os.path.dirname(arc))
+            mode = stat.S_IFREG | (src.stat().st_mode & 0o777)
+            if fname.endswith(".sh") or fname in (
+                "android.hardware.composer.hwc3-service.drm", "alioth-vibrator-hal"
+            ):
+                mode = stat.S_IFREG | 0o755
+            cleaned.append({
+                "name": arc, "data": src.read_bytes(), "mode": mode,
+                "uid": 0, "gid": 0, "nlink": 1, "mtime": 0,
+                "devmaj": 0, "devmin": 0, "rdevmaj": 0, "rdevmin": 0,
+            })
+            added_files += 1
 
     buf = bytearray()
-    for ino, (name, data, mode) in enumerate(ordered, 1):
-        buf.extend(cpio_entry(name, data, mode, ino))
+    for ino, e in enumerate(cleaned, 1):
+        buf.extend(cpio_entry(
+            e["name"], e["data"], e["mode"], ino,
+            e["uid"], e["gid"], e["nlink"], e["mtime"],
+            e["devmaj"], e["devmin"], e["rdevmaj"], e["rdevmin"],
+        ))
     buf.extend(cpio_entry("TRAILER!!!", b"", 0, 0))
-    return bytes(buf)
-
-
-def append_overlay(ramdisk, overlay_dir):
-    """Append overlay.d/ as a new CPIO archive (gzip member) without recompressing the stock ramdisk."""
-    cpio = make_overlay_cpio(overlay_dir)
-    if ramdisk[:6] == b"070701":
-        return ramdisk + cpio
-    if not gzip_magic(ramdisk):
-        raise SystemExit(
-            "boot ramdisk is neither gzip nor uncompressed CPIO; cannot safely append overlay.d")
-    return ramdisk + gzip.compress(cpio, mtime=0, compresslevel=9)
+    print(f"[OK] ramdisk standalone payload: {added_files} files injected (init_wrapped={renamed or has_stock_init})")
+    return gzip.compress(bytes(buf), mtime=0, compresslevel=6) if was_gzip else bytes(buf)
 
 
 def write_boot_v3(base, kernel, ramdisk, out_path):
@@ -125,9 +204,14 @@ def write_boot_v3(base, kernel, ramdisk, out_path):
     out = bytes(header[:PAGE])
     out += kernel + b"\0" * (align(len(kernel)) - len(kernel))
     out += ramdisk + b"\0" * (align(len(ramdisk)) - len(ramdisk))
+    if len(out) > MAX_BOOT_V3_BYTES:
+        raise SystemExit(
+            f"ERROR: packed boot.img ({len(out)} bytes) exceeds K40 128 MiB boot partition!"
+        )
     Path(out_path).parent.mkdir(parents=True, exist_ok=True)
     Path(out_path).write_bytes(out)
-    print(f"[OK] boot v3: {out_path} total={len(out)} kernel={len(kernel)} ramdisk={len(ramdisk)}")
+    print(f"[OK] boot v3: {out_path} total={len(out)} ({len(out)/1048576:.1f} MiB) "
+          f"kernel={len(kernel)} ramdisk={len(ramdisk)}")
 
 
 def read_vendor_boot_v3(path):
@@ -139,7 +223,6 @@ def read_vendor_boot_v3(path):
         raise SystemExit(f"{path}: vendor_boot v{version} not supported (need v3)")
     rsz = struct.unpack_from("<I", raw, 24)[0]
     header_size, dtb_size = struct.unpack_from("<II", raw, 2096)
-    dtb_off = align(header_size + 0, page_size)  # header is page padded
     vramdisk_off = align(header_size, page_size)
     vramdisk = raw[vramdisk_off:vramdisk_off + rsz]
     dtb_off = vramdisk_off + align(rsz, page_size)
@@ -172,13 +255,16 @@ def write_vendor_boot_v3(base, dtb, cmdline, out_path):
 
 
 def main():
+    repo_root = Path(__file__).resolve().parent.parent
     ap = argparse.ArgumentParser()
     ap.add_argument("--base-boot", required=True, help="stock boot.img (boot header v3)")
     ap.add_argument("--base-vendor-boot", help="stock vendor_boot.img (vendor_boot v3)")
     ap.add_argument("--kernel", required=True, help="Image or Image.gz from the build")
     ap.add_argument("--dtb", help="hardened alioth DTB (required when --base-vendor-boot is used)")
-    ap.add_argument("--overlay-dir", default=None, help="optional overlay.d directory (disabled by default for BakaSU)")
-    ap.add_argument("--no-overlay", action="store_true", help="keep the base boot ramdisk unchanged")
+    ap.add_argument("--standalone-payload", default=None,
+                    help="directory (e.g. bakasu-module) to embed directly into boot.img ramdisk (zero-module mode)")
+    ap.add_argument("--init-wrap", default=str(repo_root / "ramdisk/alioth-init-wrap"),
+                    help="static ARM64 alioth-init-wrap binary for --standalone-payload")
     ap.add_argument("--cmdline", help="override vendor_boot cmdline")
     ap.add_argument("--out-boot", "-o", default="boot-alioth-ack618.img")
     ap.add_argument("--out-vendor-boot", default="vendor_boot-alioth-ack618.img")
@@ -192,8 +278,8 @@ def main():
         raise SystemExit("--kernel is not an uncompressed ARM64 Image")
 
     ramdisk = base["ramdisk"]
-    if args.overlay_dir and not args.no_overlay:
-        ramdisk = append_overlay(ramdisk, args.overlay_dir)
+    if args.standalone_payload:
+        ramdisk = inject_standalone_payload(ramdisk, args.standalone_payload, args.init_wrap)
     write_boot_v3(base, kernel, ramdisk, args.out_boot)
 
     if args.base_vendor_boot:

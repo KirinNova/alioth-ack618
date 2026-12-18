@@ -1,16 +1,18 @@
 #!/usr/bin/env python3
 """Patch SM8250 display clock handoff for Redmi K40 (alioth).
 
-Adapted from kafuzhi/kernel-6.18 (lmi/psyche SM8250 ACK 6.18 bring-up):
 1. drivers/clk/qcom/dispcc-sm8250.c:
-   Keep disp_cc_mdss_ahb_clk_src and disp_cc_mdss_mdp_clk_src on
-   clk_rcg2_shared_no_init_park_ops for xiaomi,alioth so clock registration
-   does not park active ABL cont_splash clocks to 19.2 MHz BI_TCXO.
+   Switch disp_cc_mdss_ahb_clk_src and disp_cc_mdss_mdp_clk_src from
+   clk_rcg2_shared_ops to clk_rcg2_shared_no_init_park_ops directly in their
+   clk_init_data structs so clock registration does not park active ABL
+   cont_splash clocks to 19.2 MHz BI_TCXO (prevents CMD_MDP_FIFO_UNDERFLOW
+   and frozen splash screen on clean AOSP ACK 6.18 trees).
 2. drivers/clk/clk.c:
    When orphan disp_cc_mdss_pclk0_clk_src attaches to dsi0_phy_pll_out_dsiclk
    before DSI PHY configuration (!prepare_count && !parent), reparent topology
    only without triggering hardware parent switch.
 """
+import re
 import sys
 from pathlib import Path
 
@@ -19,29 +21,31 @@ src_root = Path(sys.argv[1])
 
 def patch_dispcc(path: Path) -> None:
     s = path.read_text(encoding="utf-8")
-    if 'of_machine_is_compatible("xiaomi,alioth")' in s:
-        print("dispcc-sm8250.c already patched for alioth no-init-park")
-        return
-    if "clk_rcg2_shared_no_init_park_ops" not in s:
-        print("WARNING: clk_rcg2_shared_no_init_park_ops not present in dispcc-sm8250.c; skipping")
-        return
-    anchor = "return qcom_cc_really_probe(&pdev->dev, &disp_cc_sm8250_desc, regmap);"
-    if anchor not in s:
-        anchor = "return qcom_cc_really_probe(pdev, &disp_cc_sm8250_desc, regmap);"
-    if anchor not in s:
-        print("WARNING: disp_cc_sm8250_probe anchor not found; skipping no-init-park patch")
-        return
-    inject = (
-        'if (of_machine_is_compatible("xiaomi,alioth")) {\n'
-        '\t\tdisp_cc_mdss_ahb_clk_src_init.ops = &clk_rcg2_shared_no_init_park_ops;\n'
-        '\t\tdisp_cc_mdss_mdp_clk_src_init.ops = &clk_rcg2_shared_no_init_park_ops;\n'
-        '\t}\n\n\t'
+    target_clks = (
+        "disp_cc_mdss_ahb_clk_src",
+        "disp_cc_mdss_mdp_clk_src",
     )
-    if "#include <linux/of.h>" not in s:
-        s = s.replace("#include <linux/clk-provider.h>", "#include <linux/clk-provider.h>\n#include <linux/of.h>", 1)
-    s = s.replace(anchor, inject + anchor, 1)
-    path.write_text(s, encoding="utf-8")
-    print("Patched dispcc-sm8250.c: alioth ahb/mdp no-init-park enabled")
+    changed = False
+    for clk in target_clks:
+        already_re = re.compile(
+            rf'\.name\s*=\s*"{clk}",\s*(?:[^\n]*\n){{1,6}}?\s*\.ops\s*=\s*&clk_rcg2_shared_no_init_park_ops,'
+        )
+        if already_re.search(s):
+            print(f"dispcc-sm8250.c: {clk} already uses clk_rcg2_shared_no_init_park_ops")
+            continue
+        pat = re.compile(
+            rf'(\.name\s*=\s*"{clk}",\s*(?:[^\n]*\n){{1,6}}?\s*\.ops\s*=\s*)&clk_rcg2_shared_ops,'
+        )
+        new_s, count = pat.subn(r"\1&clk_rcg2_shared_no_init_park_ops,", s, count=1)
+        if count != 1:
+            sys.exit(
+                f"ERROR: Could not locate .ops = &clk_rcg2_shared_ops for {clk} in {path}"
+            )
+        s = new_s
+        changed = True
+        print(f"Patched dispcc-sm8250.c: {clk} -> clk_rcg2_shared_no_init_park_ops")
+    if changed:
+        path.write_text(s, encoding="utf-8")
 
 
 def patch_clk_orphan(path: Path) -> None:
@@ -72,8 +76,7 @@ def patch_clk_orphan(path: Path) -> None:
         "\t\t\t}"
     )
     if old not in s:
-        print("WARNING: drivers/clk/clk.c orphan parent anchor not found; skipping")
-        return
+        sys.exit(f"ERROR: drivers/clk/clk.c orphan parent anchor not found in {path}")
     s = s.replace(old, new, 1)
     path.write_text(s, encoding="utf-8")
     print("Patched drivers/clk/clk.c: alioth orphan pclk0 handoff protection enabled")

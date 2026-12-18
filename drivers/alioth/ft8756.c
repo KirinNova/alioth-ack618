@@ -349,8 +349,13 @@ fallback:
 
 	ret = regmap_raw_read(ts->regmap, FT8756_CMD_READ_ID, &chip_id, 2);
 	chip_id = cpu_to_be16(chip_id);
+	if (!ret && chip_id == 0x56b2) {
+		dev_info(ts->dev, "Detected Redmi K40 FocalTech boot ID 0x56b2; resetting back to app firmware\n");
+		ft8756_reset(ts);
+		goto exit;
+	}
 	if (chip_id != 0x8756 || ret) {
-		dev_err(ts->dev, "Chip ID mismatch: expected 0x%x, got 0x%x", 0x8756, chip_id);
+		dev_err(ts->dev, "Chip ID mismatch: expected 0x%x (or 0x56b2), got 0x%x", 0x8756, chip_id);
 		ret = -ENODEV;
 		goto exit;
 	}
