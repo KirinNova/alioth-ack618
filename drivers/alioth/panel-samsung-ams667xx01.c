@@ -52,8 +52,9 @@ struct ams667xx01 *to_ams667xx01(struct drm_panel *panel)
 
 static void ams667xx01_reset(struct ams667xx01 *ctx)
 {
+	/* Matches official qcom,mdss-dsi-reset-sequence = <0 12>, <1 10> */
 	gpiod_set_value_cansleep(ctx->reset_gpio, 1);
-	usleep_range(10000, 11000);
+	usleep_range(12000, 13000);
 	gpiod_set_value_cansleep(ctx->reset_gpio, 0);
 	usleep_range(10000, 11000);
 }
@@ -173,7 +174,11 @@ static int alioth_init_sequence(struct ams667xx01 *ctx)
 	mipi_dsi_msleep(&dsi_ctx, 90);
 	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xf0, 0x5a, 0x5a);
 	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xb0, 0x06);
-	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xb7, 0x20);
+	if (cur_vrefresh == 120 || cur_vrefresh == 60) {
+		mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xb7, 0x10);
+	} else {
+		mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xb7, 0x20);
+	}
 	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xb0, 0x05);
 	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xb7, 0x93);
 	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xf0, 0xa5, 0xa5);
@@ -184,7 +189,8 @@ static int alioth_init_sequence(struct ams667xx01 *ctx)
 	} else {
 		mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0x60, 0x00);
 	}
-	mipi_dsi_dcs_set_display_brightness_multi(&dsi_ctx, 0x03ff);
+	/* Panel uses big-endian 11-bit DCS 0x51 (mi,mdss-dsi-bl-dcs-big-endian-type) */
+	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, MIPI_DCS_SET_DISPLAY_BRIGHTNESS, 0x03, 0xff);
 
 	return dsi_ctx.accum_err;
 }
@@ -248,8 +254,8 @@ static const struct panel_desc alioth_desc = {
 		.channel = 0,
 		.node = NULL,
 	},
-	.width_mm = 75,
-	.height_mm = 160,
+	.width_mm = 70,
+	.height_mm = 155,
 	.bpc = 8,
 	.lanes = 4,
 	.format = MIPI_DSI_FMT_RGB888,
@@ -270,6 +276,9 @@ static int ams667xx01_prepare(struct drm_panel *panel)
 		dev_err(dev, "Failed to enable regulators: %d\n", ret);
 		return ret;
 	}
+
+	/* Official vddio qcom,supply-post-on-sleep = <20> */
+	usleep_range(20000, 21000);
 
 	ams667xx01_reset(ctx);
 
@@ -357,6 +366,8 @@ static int ams667xx01_unprepare(struct drm_panel *panel)
 	struct ams667xx01 *ctx = to_ams667xx01(panel);
 
 	gpiod_set_value_cansleep(ctx->reset_gpio, 1);
+	/* Official qcom,mdss-dsi-reset-powerdown-delay = <10> */
+	usleep_range(10000, 11000);
 	regulator_bulk_disable(ARRAY_SIZE(ctx->supplies), ctx->supplies);
 
 	return 0;

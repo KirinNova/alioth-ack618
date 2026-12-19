@@ -2,7 +2,8 @@
 # Merged on top of arch/arm64/configs/gki_defconfig
 
 # --- Local version & build hygiene ---
-CONFIG_LOCALVERSION="-alioth-ack618"
+CONFIG_LOCALVERSION="-Ikun-KirinNova"
+# CONFIG_LOCALVERSION_AUTO is not set
 CONFIG_WERROR=n
 CONFIG_LTO_NONE=y
 # CONFIG_LTO_CLANG_THIN is not set

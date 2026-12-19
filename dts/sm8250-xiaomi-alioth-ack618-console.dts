@@ -10,3 +10,8 @@
 &mdss {
 	status = "disabled";
 };
+
+/* Re-enable cont_splash simple-framebuffer disabled in base DTS */
+&framebuffer0 {
+	status = "okay";
+};

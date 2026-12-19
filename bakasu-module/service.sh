@@ -43,8 +43,16 @@ done
 [ -w /dev/cpuctl/foreground/cpu.uclamp.latency_sensitive ] && echo 1 > /dev/cpuctl/foreground/cpu.uclamp.latency_sensitive 2>/dev/null || true
 [ -w /dev/cpuctl/background/cpu.uclamp.max ] && echo 50 > /dev/cpuctl/background/cpu.uclamp.max 2>/dev/null || true
 
-[ -c /dev/adsprpc-smd ] && ln -sf /dev/adsprpc-smd /dev/sdsprpc-smd && chmod 0666 /dev/adsprpc-smd /dev/sdsprpc-smd 2>/dev/null || true
-[ -c /dev/fastrpc-cdsp ] && ln -sf /dev/fastrpc-cdsp /dev/cdsprpc-smd && chmod 0666 /dev/fastrpc-cdsp /dev/cdsprpc-smd 2>/dev/null || true
+if [ -c /dev/adsprpc-smd ]; then
+    ln -sf /dev/adsprpc-smd /dev/sdsprpc-smd
+    chcon -h --reference=/dev/adsprpc-smd /dev/sdsprpc-smd 2>/dev/null || chcon -h u:object_r:qdsp_device:s0 /dev/sdsprpc-smd 2>/dev/null || true
+    chmod 0666 /dev/adsprpc-smd 2>/dev/null || true
+fi
+if [ -c /dev/fastrpc-cdsp ]; then
+    ln -sf /dev/fastrpc-cdsp /dev/cdsprpc-smd
+    chcon -h --reference=/dev/fastrpc-cdsp /dev/cdsprpc-smd 2>/dev/null || chcon -h u:object_r:qdsp_device:s0 /dev/cdsprpc-smd 2>/dev/null || true
+    chmod 0666 /dev/fastrpc-cdsp 2>/dev/null || true
+fi
 
 if command -v tinymix >/dev/null 2>&1; then
     tinymix 'LCV DSP1 Preload Switch' 1 2>>"$LOG" || true

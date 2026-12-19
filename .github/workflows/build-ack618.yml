@@ -67,7 +67,6 @@ jobs:
           SRC: ${{ runner.temp }}/ack-6.18
           OUT: ${{ runner.temp }}/out-alioth
           DTB_ONLY: ${{ inputs.dtb_only == true && '1' || '0' }}
-          KBUILD_BUILD_TIMESTAMP: "Thu Jan 01 00:00:00 UTC 1970"
           KBUILD_BUILD_USER: "KirinNova"
           KBUILD_BUILD_HOST: "alioth"
         run: bash scripts/build-ci.sh

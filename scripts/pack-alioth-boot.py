@@ -17,8 +17,10 @@ the stock vendor ramdisk and cmdline.
 import argparse
 import gzip
 import os
+import shutil
 import stat
 import struct
+import subprocess
 import sys
 from pathlib import Path
 
@@ -113,6 +115,21 @@ def inject_standalone_payload(ramdisk, payload_dir, init_wrap_path):
     if not payload_root.is_dir():
         raise SystemExit(f"Standalone payload directory not found: {payload_dir}")
     init_wrap = Path(init_wrap_path)
+    init_wrap_src = init_wrap.with_suffix(".c")
+    if init_wrap_src.is_file() and (
+        not init_wrap.is_file() or init_wrap_src.stat().st_mtime > init_wrap.stat().st_mtime
+    ):
+        cc = shutil.which("aarch64-linux-gnu-gcc")
+        if cc:
+            print(f"[INFO] Rebuilding {init_wrap} from newer {init_wrap_src} via {cc}")
+            subprocess.run(
+                [cc, "-O2", "-Wall", "-Wextra", "-Werror", "-static", "-s",
+                 "-o", str(init_wrap), str(init_wrap_src)],
+                check=True,
+            )
+        else:
+            print(f"WARN: {init_wrap_src} is newer than {init_wrap} and aarch64-linux-gnu-gcc is not installed; "
+                  "using existing precompiled binary.", file=sys.stderr)
     if not init_wrap.is_file():
         raise SystemExit(f"Static ARM64 init wrapper not found: {init_wrap}")
     wrap_bytes = init_wrap.read_bytes()

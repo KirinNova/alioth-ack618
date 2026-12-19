@@ -246,7 +246,9 @@ static int run_cmd(char *const argv[])
 {
 	pid_t p = fork();
 	if (p == 0) {
+		setenv("PATH", "/system/bin:/vendor/bin:/data/adb/ksu/bin:/data/adb/ap/bin", 1);
 		execv(argv[0], argv);
+		kmsg_log("execv(%s) failed errno=%d", argv[0], errno);
 		_exit(127);
 	} else if (p > 0) {
 		int status = 0;
@@ -281,7 +283,8 @@ static void stage_worker(int notify_fd)
 					proc_base = "/p";
 				} else {
 					proc_base = "/tmp/p";
-					chdir("/tmp");
+					if (chdir("/tmp") != 0)
+						kmsg_log("chdir(/tmp) failed errno=%d", errno);
 				}
 			}
 		}

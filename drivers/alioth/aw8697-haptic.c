@@ -212,16 +212,16 @@ static void aw8697_hw_play_ram(struct aw8697_haptic *h, u32 wave_id)
 		wave_id = ((wave_id - 1) % h->ram_waves) + 1;
 
 	/*
-	 * Crisp umi X-axis LRA SRAM click boost: BST_VOL 0x12..0x18 (8.5V..9.5V,
-	 * stock umi default 0x16/0x18) with PEAKCUR_LIMIT = 0x60 (2.25A) in
-	 * BSTCFG[7:5] so short clicks are punchy without tripping PMIC OCP/UVLO.
+	 * Redmi K40 (alioth) X-axis LRA SRAM click boost: stock alioth-sm8250.dtsi
+	 * specifies vib_bst_vol_default/ram/rtp = 0x11 (8.1V), clamped to 0x10..0x14
+	 * with PEAKCUR_LIMIT = 0x60 (2.25A) in BSTCFG[7:5] to avoid over-driving LRA.
 	 */
 	if (h->vmax <= 0x1f && h->vmax >= 0x04)
-		bst_vol = clamp_t(u32, h->vmax, 0x12, 0x18);
+		bst_vol = clamp_t(u32, h->vmax, 0x10, 0x14);
 	else if (h->vmax > 0x1f)
-		bst_vol = clamp_t(u32, h->vmax >> 2, 0x12, 0x18);
+		bst_vol = clamp_t(u32, h->vmax >> 2, 0x10, 0x14);
 	else
-		bst_vol = 0x16;
+		bst_vol = 0x11;
 
 	gain = clamp_t(u32, h->gain, 0x18, 0x80);
 
@@ -712,7 +712,7 @@ static int aw8697_probe(struct i2c_client *client)
 
 	h->client = client;
 	h->gain = 0x80;
-	h->vmax = 0x0c;
+	h->vmax = 0x11;
 	h->f0 = 1700;
 	h->duration = 20;
 	h->activate_mode = 1;

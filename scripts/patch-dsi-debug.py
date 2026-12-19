@@ -20,8 +20,7 @@ def main():
     p = Path(sys.argv[1])
     src = p.read_text()
 
-    if ("0x55555555" not in src and
-            "Clear stale ABL cont-splash DSI IRQ" not in src):
+    if "Clear ALL stale ABL cont-splash DSI" not in src:
         old_en = """void msm_dsi_host_enable_irq(struct mipi_dsi_host *host)
 {
 \tstruct msm_dsi_host *msm_host = to_msm_dsi_host(host);

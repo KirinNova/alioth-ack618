@@ -33,5 +33,7 @@ if old in s:
     print("Patched q6asm-dai.c: period/buffer step 480 -> 48 frames")
 elif "SNDRV_PCM_HW_PARAM_PERIOD_SIZE, 48);" in s:
     print("q6asm-dai.c already patched")
+elif "SNDRV_PCM_HW_PARAM_PERIOD_BYTES, 32);" in s:
+    print("q6asm-dai.c already uses 32-byte (8-frame) period alignment; no 480-frame constraint to lower")
 else:
     sys.exit("Could not find 480-frame step constraint in q6asm-dai.c")

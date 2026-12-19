@@ -985,8 +985,8 @@
 		compatible = "xiaomi,alioth-ams667xx01";
 		reg = <0>;
 
-		pinctrl-0 = <&sde_dsi_active &sde_te_active_sleep>;
-		pinctrl-1 = <&sde_dsi_sleep &sde_te_active_sleep>;
+		pinctrl-0 = <&sde_dsi_active>;
+		pinctrl-1 = <&sde_dsi_sleep>;
 		pinctrl-names = "default", "sleep";
 
 		vddio-supply = <&vreg_l14a_1p88>;
@@ -1578,7 +1578,6 @@
 		function = "gpio";
 		drive-strength = <2>;
 		bias-pull-down;
-		output-high;
 	};
 
 	sde_te_active_sleep: sde_te_active-state {

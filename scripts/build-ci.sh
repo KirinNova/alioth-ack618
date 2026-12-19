@@ -7,6 +7,15 @@ OUT="${OUT:-$REPO_ROOT/out-ci}"
 DIST="${DIST:-$REPO_ROOT/dist}"
 DTS_DIR="$SRC/arch/arm64/boot/dts/qcom"
 
+# Pin kernel release to exact 6.18.68-Ikun-KirinNova (no trailing '+' or git sha)
+# and stamp real build date/time (CST) instead of 1970 epoch.
+sed -i 's/^SUBLEVEL = .*/SUBLEVEL = 68/' "$SRC/Makefile"
+sed -i 's/^EXTRAVERSION = .*/EXTRAVERSION =/' "$SRC/Makefile"
+rm -f "$SRC"/localversion* "$SRC"/.scmversion
+export LOCALVERSION=""
+export KBUILD_BUILD_TIMESTAMP="${KBUILD_BUILD_TIMESTAMP:-$(TZ=Asia/Shanghai date)}"
+echo "=== Kernel release target: 6.18.68-Ikun-KirinNova | Build timestamp: $KBUILD_BUILD_TIMESTAMP ==="
+
 LD_ARGS=()
 if [ -n "${CLANG_DIR:-}" ] && [ -x "$CLANG_DIR/bin/clang" ]; then
   export PATH="$CLANG_DIR/bin:$PATH"

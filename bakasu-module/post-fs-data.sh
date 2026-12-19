@@ -94,6 +94,7 @@ if [ -d /dev/dma_heap ]; then
     chcon u:object_r:dmabuf_system_heap_device:s0 /dev/dma_heap/system 2>/dev/null || true
     if [ -c /dev/dma_heap/system ] && [ ! -e /dev/dma_heap/qcom,system ]; then
         ln -sf /dev/dma_heap/system /dev/dma_heap/qcom,system 2>/dev/null || true
+        chcon -h u:object_r:dmabuf_system_heap_device:s0 /dev/dma_heap/qcom,system 2>/dev/null || true
         echo "Linked /dev/dma_heap/system -> /dev/dma_heap/qcom,system" >> "$LOG"
     fi
 fi
@@ -210,9 +211,12 @@ for bl in /sys/class/backlight/*; do
     chmod 0666 "$bl/brightness" "$bl/bl_power" 2>/dev/null || true
 done
 
-for node in activate duration gain vmax state index ram_vbat_comp activate_mode effect_id auto_boost seq loop rtp; do
-    chmod 0666 "/sys/bus/i2c/devices/2-005a/$node" 2>/dev/null || true
-    chown system:system "/sys/bus/i2c/devices/2-005a/$node" 2>/dev/null || true
+for awdir in /sys/bus/i2c/devices/*-005a; do
+    [ -d "$awdir" ] || continue
+    for node in activate duration gain vmax state index ram_vbat_comp activate_mode effect_id auto_boost seq loop rtp; do
+        chmod 0666 "$awdir/$node" 2>/dev/null || true
+        chown system:system "$awdir/$node" 2>/dev/null || true
+    done
 done
 
 chmod 0666 /dev/goodix_fp /dev/xiaomi-touch /dev/lirc0 2>/dev/null || true
@@ -220,7 +224,10 @@ chown system:system /dev/goodix_fp /dev/xiaomi-touch /dev/lirc0 2>/dev/null || t
 
 for tty in /dev/ttyHS1 /dev/ttyHS0 /dev/ttyMSM1; do
     if [ -c "$tty" ]; then
-        [ "$tty" != "/dev/ttyHS0" ] && ln -sf "$tty" /dev/ttyHS0
+        if [ "$tty" != "/dev/ttyHS0" ]; then
+            ln -sf "$tty" /dev/ttyHS0
+            chcon -h --reference="$tty" /dev/ttyHS0 2>/dev/null || chcon -h u:object_r:hci_attach_dev:s0 /dev/ttyHS0 2>/dev/null || true
+        fi
         chmod 0666 "$tty" /dev/btpower 2>/dev/null || true
         chown bluetooth:bluetooth "$tty" /dev/btpower 2>/dev/null || true
         break
@@ -279,7 +286,10 @@ done
 if pidof vendor.qti.hardware.display.composer-service >/dev/null 2>&1 || pidof surfaceflinger >/dev/null 2>&1; then
     echo "Restarting composer & surfaceflinger to pick up bound HWC3-DRM..." >> "$LOG"
     killall -9 vendor.qti.hardware.display.composer-service 2>/dev/null || true
-    setprop ctl.restart vendor.qti.hardware.display.composer-service 2>/dev/null || true
+    for svc in $(getprop | sed -n 's/^\[init\.svc\.\([^]]*composer[^]]*\)\]:.*/\1/p'); do
+        setprop ctl.restart "$svc" 2>/dev/null || true
+        echo "Triggered ctl.restart $svc" >> "$LOG"
+    done
     sleep 1
     setprop ctl.restart surfaceflinger 2>/dev/null || true
 fi
@@ -298,7 +308,8 @@ if [ -f /data/local/tmp/alioth_enable_modem ]; then
         dst="/dev/${pair##*:}"
         if [ -c "$src" ]; then
             ln -sf "$src" "$dst"
-            chmod 0666 "$src" "$dst" 2>/dev/null || true
+            chcon -h --reference="$src" "$dst" 2>/dev/null || chcon -h u:object_r:qdsp_device:s0 "$dst" 2>/dev/null || true
+            chmod 0666 "$src" 2>/dev/null || true
         fi
     done
     if [ -f /data/vendor/firmware/update/ath11k/QCA6390/hw2.0/amss.bin ] && [ ! -e /sys/class/net/wlan0 ]; then
