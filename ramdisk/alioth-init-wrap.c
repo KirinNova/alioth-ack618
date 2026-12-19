@@ -242,15 +242,41 @@ static int write_all_file(const char *dst, const uint8_t *data, size_t size, mod
 	return 0;
 }
 
-static int run_cmd(char *const argv[])
+static int run_cmd(char *const argv[], int *exec_errno_out)
 {
+	if (exec_errno_out)
+		*exec_errno_out = 0;
+	int epipe[2] = { -1, -1 };
+	int has_pipe = (pipe(epipe) == 0);
+	if (has_pipe) {
+		fcntl(epipe[0], F_SETFD, FD_CLOEXEC);
+		fcntl(epipe[1], F_SETFD, FD_CLOEXEC);
+	}
 	pid_t p = fork();
 	if (p == 0) {
+		if (has_pipe)
+			close(epipe[0]);
 		setenv("PATH", "/system/bin:/vendor/bin:/data/adb/ksu/bin:/data/adb/ap/bin", 1);
 		execv(argv[0], argv);
-		kmsg_log("execv(%s) failed errno=%d", argv[0], errno);
+		int err = errno;
+		if (has_pipe) {
+			ssize_t ign = write(epipe[1], &err, sizeof(err));
+			(void)ign;
+			close(epipe[1]);
+		}
+		kmsg_log("execv(%s) failed errno=%d", argv[0], err);
 		_exit(127);
 	} else if (p > 0) {
+		if (has_pipe)
+			close(epipe[1]);
+		int child_err = 0;
+		if (has_pipe) {
+			if (read(epipe[0], &child_err, sizeof(child_err)) == (ssize_t)sizeof(child_err)) {
+				if (exec_errno_out)
+					*exec_errno_out = child_err;
+			}
+			close(epipe[0]);
+		}
 		int status = 0;
 		if (waitpid(p, &status, 0) < 0)
 			return -1;
@@ -258,7 +284,26 @@ static int run_cmd(char *const argv[])
 			return WEXITSTATUS(status);
 		return -2;
 	}
+	if (has_pipe) {
+		close(epipe[0]);
+		close(epipe[1]);
+	}
 	return -1;
+}
+
+static int run_cmd_retry(char *const argv[], int *exec_errno_out)
+{
+	int rc = -1;
+	int err = 0;
+	for (int attempt = 0; attempt < 4; attempt++) {
+		rc = run_cmd(argv, &err);
+		if (rc != 127 || (err != ENOENT && err != EAGAIN))
+			break;
+		usleep(500000);
+	}
+	if (exec_errno_out)
+		*exec_errno_out = err;
+	return rc;
 }
 
 static void stage_worker(int notify_fd)
@@ -314,7 +359,7 @@ static void stage_worker(int notify_fd)
 	snprintf(p_mnt, sizeof(p_mnt), "%s/1/ns/mnt", proc_base);
 	snprintf(p_root, sizeof(p_root), "%s/1/root", proc_base);
 
-	kmsg_log("v9 started: files=%zu pre_drop=%d uid=%u", g_file_count, pre_drop, (unsigned)getuid());
+	kmsg_log("v10 started: files=%zu pre_drop=%d uid=%u", g_file_count, pre_drop, (unsigned)getuid());
 
 	/*
 	 * Detect SELinux policy load via /p/self/attr/current ("u:r:kernel:s0").
@@ -426,7 +471,7 @@ static void stage_worker(int notify_fd)
 	FILE *ef = fopen(EARLY_LOG, "w");
 	if (ef) {
 		chmod(EARLY_LOG, 0644);
-		fprintf(ef, "v9 escalated=%d setns_rc=%d uid=%u before=%s after=%s fd=%d ioctl=%d(err=%d)\n",
+		fprintf(ef, "v10 escalated=%d setns_rc=%d uid=%u before=%s after=%s fd=%d ioctl=%d(err=%d)\n",
 			escalated, setns_rc, (unsigned)getuid(), before, after, ksu_fd, r2, e2);
 		fclose(ef);
 	}
@@ -441,7 +486,7 @@ static void stage_worker(int notify_fd)
 	FILE *logf = fopen(WRAP_LOG, "w");
 	if (logf) {
 		chmod(WRAP_LOG, 0644);
-		fprintf(logf, "=== alioth-init-wrap v9 (BakaSU Enforcing, chroot-isolated) ===\n");
+		fprintf(logf, "=== alioth-init-wrap v10 (BakaSU Enforcing, chroot-isolated) ===\n");
 		fprintf(logf, "escalated=%d setns_rc=%d uid=%u before=%s after=%s fd=%d ioctl=%d(err=%d)\n",
 			escalated, setns_rc, (unsigned)getuid(), before, after, ksu_fd, r2, e2);
 		fflush(logf);
@@ -468,6 +513,38 @@ static void stage_worker(int notify_fd)
 		fflush(logf);
 	}
 
+	/*
+	 * Wait for apexd-bootstrap (/apex/com.android.runtime/bin/linker64 via
+	 * /system/bin/linker64 symlink) and /vendor/bin/hw before execv():
+	 * /data/adb is mounted during 'on fs', before runtime APEX is active,
+	 * causing dynamic ELF execv() of /system/bin/sh (and bionic ksud) to
+	 * fail with ENOENT (rc=127).
+	 */
+	int runtime_ready = 0;
+	int waited_ticks = 0;
+	struct stat lkst;
+	for (int t = 0; t < 75; t++) {
+		waited_ticks = t;
+		if (stat("/system/bin/linker64", &lkst) == 0 &&
+		    access("/system/bin/sh", X_OK) == 0 &&
+		    access("/vendor/bin/hw", F_OK) == 0) {
+			runtime_ready = 1;
+			break;
+		}
+		usleep(200000);
+	}
+	kmsg_log("runtime_ready=%d waited_ms=%d linker64=%d sh=%d",
+		 runtime_ready, waited_ticks * 200,
+		 stat("/system/bin/linker64", &lkst) == 0,
+		 access("/system/bin/sh", X_OK) == 0);
+	if (logf) {
+		fprintf(logf, "runtime_ready=%d waited_ms=%d linker64=%d sh=%d\n",
+			runtime_ready, waited_ticks * 200,
+			stat("/system/bin/linker64", &lkst) == 0,
+			access("/system/bin/sh", X_OK) == 0);
+		fflush(logf);
+	}
+
 	/* Apply SELinux Enforcing rules via ksud sepolicy apply */
 	const char *ksud_path = NULL;
 	if (access("/data/adb/ksud", X_OK) == 0)
@@ -480,10 +557,11 @@ static void stage_worker(int notify_fd)
 			(char *)ksud_path, "sepolicy", "apply",
 			TARGET_ROOT "/sepolicy.rule", NULL
 		};
-		int rc = run_cmd(se_argv);
-		kmsg_log("ksud sepolicy apply (%s) rc=%d", ksud_path, rc);
+		int exec_err = 0;
+		int rc = run_cmd_retry(se_argv, &exec_err);
+		kmsg_log("ksud sepolicy apply (%s) rc=%d exec_err=%d", ksud_path, rc, exec_err);
 		if (logf) {
-			fprintf(logf, "ksud sepolicy apply (%s) rc=%d\n", ksud_path, rc);
+			fprintf(logf, "ksud sepolicy apply (%s) rc=%d exec_err=%d\n", ksud_path, rc, exec_err);
 			fflush(logf);
 		}
 	} else {
@@ -499,16 +577,17 @@ static void stage_worker(int notify_fd)
 		char *sh_argv[] = {
 			"/system/bin/sh", TARGET_ROOT "/post-fs-data.sh", NULL
 		};
-		int rc = run_cmd(sh_argv);
-		kmsg_log("post-fs-data.sh rc=%d", rc);
+		int exec_err = 0;
+		int rc = run_cmd_retry(sh_argv, &exec_err);
+		kmsg_log("post-fs-data.sh rc=%d exec_err=%d", rc, exec_err);
 		if (logf) {
-			fprintf(logf, "post-fs-data.sh rc=%d\n", rc);
+			fprintf(logf, "post-fs-data.sh rc=%d exec_err=%d\n", rc, exec_err);
 			fflush(logf);
 		}
 	}
 
 	if (logf) {
-		fprintf(logf, "=== alioth-init-wrap v9 done ===\n");
+		fprintf(logf, "=== alioth-init-wrap v10 done ===\n");
 		fclose(logf);
 		chmod(WRAP_LOG, 0644);
 	}
