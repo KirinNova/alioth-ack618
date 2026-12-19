@@ -311,14 +311,21 @@ static void stage_worker(int notify_fd)
 	snprintf(p_mnt, sizeof(p_mnt), "%s/1/ns/mnt", proc_base);
 	snprintf(p_root, sizeof(p_root), "%s/1/root", proc_base);
 
-	kmsg_log("v8 started: files=%zu pre_drop=%d uid=%u", g_file_count, pre_drop, (unsigned)getuid());
+	kmsg_log("v9 started: files=%zu pre_drop=%d uid=%u", g_file_count, pre_drop, (unsigned)getuid());
 
 	/*
-	 * Detect SELinux policy load via our own /proc/self/attr/current (readable by
-	 * uid=2000 without CAP_SYS_PTRACE). Before policy load it reads "kernel"; once
-	 * Android init loads SELinux (e.g. t=3.3s on HyperOS 4) it becomes
-	 * "u:r:kernel:s0". Only then call BakaSU GRANT_ROOT so BakaSU transitions us
-	 * directly into u:r:ksu:s0. Fall back at tick=50 (10s) for non-SELinux QEMU.
+	 * Detect SELinux policy load via /p/self/attr/current ("u:r:kernel:s0").
+	 * CRITICAL: When second_stage_init first loads SELinux policy (~3.3s),
+	 * BakaSU's apply_kernelsu_rules() has NOT yet injected the u:r:ksu:s0
+	 * domain into the policy. Calling GRANT_ROOT directly in the parent at
+	 * that moment grants uid=0 while leaving the parent stuck in u:r:kernel:s0
+	 * (denied /p/1/root/data/adb).
+	 *
+	 * Fix: Keep the parent at uid=2000 and fork a lightweight probe child
+	 * every tick once SELinux is loaded. Only when the probe child confirms
+	 * GRANT_ROOT actually transitioned into u:r:ksu:s0 (or u:r:su:s0) does
+	 * the parent call GRANT_ROOT once and land directly in u:r:ksu:s0.
+	 * Fall back at tick=50 (10s) for non-SELinux QEMU.
 	 */
 	char before[128] = "init", after[128] = "init";
 	long r1 = 0;
@@ -331,15 +338,40 @@ static void stage_worker(int notify_fd)
 		read_file_line(p_self_attr, cur_attr, sizeof(cur_attr));
 		int se_policy_loaded = (strstr(cur_attr, "u:r:") != NULL);
 
-		if (!escalated && (se_policy_loaded || i >= 50)) {
+		if (!escalated && se_policy_loaded) {
+			pid_t cp = fork();
+			if (cp == 0) {
+				char cb[128] = "", ca[128] = "";
+				long cr1 = 0;
+				int ce1 = 0, cfd = -1, cr2 = -1, ce2 = 0;
+				int ok = ksu_escalate(proc_base, cb, sizeof(cb), ca, sizeof(ca),
+						      &cr1, &ce1, &cfd, &cr2, &ce2);
+				if (ok && (strstr(ca, ":ksu:") != NULL || strstr(ca, ":su:") != NULL))
+					_exit(0);
+				_exit(1);
+			} else if (cp > 0) {
+				int wst = 0;
+				waitpid(cp, &wst, 0);
+				if (WIFEXITED(wst) && WEXITSTATUS(wst) == 0) {
+					if (ksu_escalate(proc_base, before, sizeof(before), after, sizeof(after),
+							 &r1, &e1, &ksu_fd, &r2, &e2)) {
+						escalated = 1;
+						kmsg_log("ksu_escalate ok at tick=%d se=1: before=%s after=%s fd=%d ioctl=%d",
+							 i, before, after, ksu_fd, r2);
+					}
+				} else if (i % 15 == 0) {
+					kmsg_log("waiting for u:r:ksu:s0 domain at tick=%d (cur=%s)", i, cur_attr);
+				}
+			}
+		} else if (!escalated && i >= 50) {
 			if (ksu_escalate(proc_base, before, sizeof(before), after, sizeof(after),
 					 &r1, &e1, &ksu_fd, &r2, &e2)) {
 				escalated = 1;
-				kmsg_log("ksu_escalate ok at tick=%d se=%d: before=%s after=%s fd=%d ioctl=%d",
-					 i, se_policy_loaded, before, after, ksu_fd, r2);
-			} else if (i == 50 || (se_policy_loaded && (i % 10 == 0))) {
-				kmsg_log("ksu_escalate retry at tick=%d se=%d: cur=%s r1=%ld(e1=%d) fd=%d r2=%d(e2=%d)",
-					 i, se_policy_loaded, cur_attr, r1, e1, ksu_fd, r2, e2);
+				kmsg_log("ksu_escalate ok at tick=%d se=0: before=%s after=%s fd=%d ioctl=%d",
+					 i, before, after, ksu_fd, r2);
+			} else if (i == 50) {
+				kmsg_log("ksu_escalate retry at tick=%d se=0: cur=%s r1=%ld(e1=%d) fd=%d r2=%d(e2=%d)",
+					 i, cur_attr, r1, e1, ksu_fd, r2, e2);
 			}
 		}
 
@@ -391,7 +423,7 @@ static void stage_worker(int notify_fd)
 	FILE *ef = fopen(EARLY_LOG, "w");
 	if (ef) {
 		chmod(EARLY_LOG, 0644);
-		fprintf(ef, "v8 escalated=%d setns_rc=%d uid=%u before=%s after=%s fd=%d ioctl=%d(err=%d)\n",
+		fprintf(ef, "v9 escalated=%d setns_rc=%d uid=%u before=%s after=%s fd=%d ioctl=%d(err=%d)\n",
 			escalated, setns_rc, (unsigned)getuid(), before, after, ksu_fd, r2, e2);
 		fclose(ef);
 	}
@@ -406,7 +438,7 @@ static void stage_worker(int notify_fd)
 	FILE *logf = fopen(WRAP_LOG, "w");
 	if (logf) {
 		chmod(WRAP_LOG, 0644);
-		fprintf(logf, "=== alioth-init-wrap v8 (BakaSU Enforcing, chroot-isolated) ===\n");
+		fprintf(logf, "=== alioth-init-wrap v9 (BakaSU Enforcing, chroot-isolated) ===\n");
 		fprintf(logf, "escalated=%d setns_rc=%d uid=%u before=%s after=%s fd=%d ioctl=%d(err=%d)\n",
 			escalated, setns_rc, (unsigned)getuid(), before, after, ksu_fd, r2, e2);
 		fflush(logf);
@@ -473,7 +505,7 @@ static void stage_worker(int notify_fd)
 	}
 
 	if (logf) {
-		fprintf(logf, "=== alioth-init-wrap v8 done ===\n");
+		fprintf(logf, "=== alioth-init-wrap v9 done ===\n");
 		fclose(logf);
 		chmod(WRAP_LOG, 0644);
 	}

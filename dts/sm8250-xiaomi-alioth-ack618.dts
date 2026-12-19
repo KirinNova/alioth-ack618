@@ -76,6 +76,7 @@
 			height = <2400>;
 			stride = <(1080 * 4)>;
 			format = "a8r8g8b8";
+			status = "disabled";
 		};
 	};
 
@@ -969,6 +970,11 @@
 &mdss {
 	status = "okay";
 	resets = <&dispcc DISP_CC_MDSS_CORE_BCR>;
+};
+
+&mdss_mdp {
+	pinctrl-names = "default";
+	pinctrl-0 = <&sde_te_active_sleep>;
 };
 
 &mdss_dsi0 {

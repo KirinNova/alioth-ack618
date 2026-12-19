@@ -190,9 +190,9 @@ static int alioth_init_sequence(struct ams667xx01 *ctx)
 }
 
 static const struct drm_display_mode alioth_modes[] = {
-	/* 60Hz preferred for reliable CMD-mode DSC bring-up matching ABL cont-splash */
+	/* 120Hz preferred (proven on alioth mainline, 322.4 MHz / 644.8 Mbps DSI bitclk) */
 	{
-		.clock = (1080 + 16 + 8 + 8) * (2400 + 4 + 4 + 8) * 60 / 1000,
+		.clock = (1080 + 16 + 8 + 8) * (2400 + 4 + 4 + 8) * 120 / 1000,
 		.hdisplay = 1080,
 		.hsync_start = 1080 + 16,
 		.hsync_end = 1080 + 16 + 8,
@@ -204,15 +204,15 @@ static const struct drm_display_mode alioth_modes[] = {
 		.type = DRM_MODE_TYPE_DRIVER | DRM_MODE_TYPE_PREFERRED,
 	},
 	{
-		.clock = (1080 + 16 + 8 + 8) * (2400 + 4 + 4 + 8) * 120 / 1000,
+		.clock = (1080 + 16 + 8 + 8) * (2400 + 600 + 32 + 560) * 60 / 1000,
 		.hdisplay = 1080,
 		.hsync_start = 1080 + 16,
 		.hsync_end = 1080 + 16 + 8,
 		.htotal = 1080 + 16 + 8 + 8,
 		.vdisplay = 2400,
-		.vsync_start = 2400 + 4,
-		.vsync_end = 2400 + 4 + 4,
-		.vtotal = 2400 + 4 + 4 + 8,
+		.vsync_start = 2400 + 600,
+		.vsync_end = 2400 + 600 + 32,
+		.vtotal = 2400 + 600 + 32 + 560,
 		.type = DRM_MODE_TYPE_DRIVER,
 	},
 	{
