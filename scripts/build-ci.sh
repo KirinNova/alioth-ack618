@@ -149,12 +149,19 @@ import sys
 from pathlib import Path
 p = Path(sys.argv[1])
 s = p.read_text()
-for clk in ("disp_cc_mdss_byte0_clk_src", "disp_cc_mdss_pclk0_clk_src"):
-    old = f'\t\t.name = "{clk}",\n\t\t.parent_data = disp_cc_parent_data_2,\n\t\t.num_parents = ARRAY_SIZE(disp_cc_parent_data_2),\n\t\t.flags = CLK_SET_RATE_PARENT,'
-    new = f'\t\t.name = "{clk}",\n\t\t.parent_data = disp_cc_parent_data_2,\n\t\t.num_parents = ARRAY_SIZE(disp_cc_parent_data_2),\n\t\t.flags = CLK_SET_RATE_PARENT | CLK_OPS_PARENT_ENABLE,'
-    if old in s:
+for clk, pdata in (
+    ("disp_cc_mdss_byte0_clk_src", "disp_cc_parent_data_2"),
+    ("disp_cc_mdss_pclk0_clk_src", "disp_cc_parent_data_6"),
+):
+    old = f'\t\t.name = "{clk}",\n\t\t.parent_data = {pdata},\n\t\t.num_parents = ARRAY_SIZE({pdata}),\n\t\t.flags = CLK_SET_RATE_PARENT,'
+    new = f'\t\t.name = "{clk}",\n\t\t.parent_data = {pdata},\n\t\t.num_parents = ARRAY_SIZE({pdata}),\n\t\t.flags = CLK_SET_RATE_PARENT | CLK_OPS_PARENT_ENABLE,'
+    if new in s:
+        print(f"Already patched dispcc-sm8250.c: {clk} CLK_OPS_PARENT_ENABLE")
+    elif old in s:
         s = s.replace(old, new, 1)
-        print(f"Patched dispcc-sm8250.c: {clk} CLK_OPS_PARENT_ENABLE")
+        print(f"Patched dispcc-sm8250.c: {clk} CLK_OPS_PARENT_ENABLE ({pdata})")
+    else:
+        sys.exit(f"ERROR: Could not locate {clk} ({pdata}) in {p}")
 p.write_text(s)
 PYEOF
 

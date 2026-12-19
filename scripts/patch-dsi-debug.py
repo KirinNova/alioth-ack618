@@ -35,7 +35,7 @@ def main():
 \t * DSI_CMD_STREAM0_FRAME_DONE per MiCode alioth-r-oss dsi_ctrl_hw_cmn.c)
 \t * and zero all odd mask bits before enabling edge-triggered msm_mdss IRQ 4.
 \t */
-\tdsi_write(msm_host, REG_DSI_INTR_CTRL, 0x55555555);
+\tdsi_write(msm_host, REG_DSI_INTR_CTRL, 0x55555555 | DSI_IRQ_MASK_ERROR);
 \twmb();
 \tenable_irq(msm_host->irq);
 }"""
