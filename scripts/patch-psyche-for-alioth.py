@@ -192,6 +192,43 @@ def patch_kgsl_pm_balance(src: Path) -> None:
     print(f"Patched {p} kgsl_open() runtime PM balance")
 
 
+
+def patch_build_fixes(src: Path) -> None:
+    """Apply lmi-verified Kconfig/Makefile/Kbuild fixes for gki_defconfig + ext-kgsl."""
+    # 1. mm/Kconfig: HMM_MIRROR uses mmu_interval_check_retry() from MMU_NOTIFIER
+    mm_kc = src / "mm/Kconfig"
+    ms = mm_kc.read_text(encoding="utf-8")
+    old_hmm = "config HMM_MIRROR\n\tbool\n\tdepends on MMU\n"
+    new_hmm = "config HMM_MIRROR\n\tselect MMU_NOTIFIER\n\tbool\n\tdepends on MMU\n"
+    if "select MMU_NOTIFIER" not in ms.split("config HMM_MIRROR", 1)[1][:120]:
+        if old_hmm not in ms:
+            sys.exit(f"ERROR: config HMM_MIRROR anchor not found in {mm_kc}")
+        mm_kc.write_text(ms.replace(old_hmm, new_hmm, 1), encoding="utf-8")
+        print(f"Patched {mm_kc}: HMM_MIRROR select MMU_NOTIFIER")
+
+    # 2. drivers/firmware/qcom/Makefile: drop psyche-qseecom/ (alioth uses install-qseecom.sh)
+    fw_mk = src / "drivers/firmware/qcom/Makefile"
+    fs = fw_mk.read_text(encoding="utf-8")
+    if "obj-y += psyche-qseecom/" in fs:
+        fw_mk.write_text(fs.replace("obj-y += psyche-qseecom/\n", ""), encoding="utf-8")
+        print(f"Patched {fw_mk}: removed psyche-qseecom/ to avoid QSEECOM link collision")
+
+    # 3. drivers/gpu/drm/panel/Makefile: drop unused psyche L3A panel
+    pn_mk = src / "drivers/gpu/drm/panel/Makefile"
+    ps = pn_mk.read_text(encoding="utf-8")
+    if "obj-y += panel-psyche-l3a.o" in ps:
+        pn_mk.write_text(ps.replace("obj-y += panel-psyche-l3a.o\n", ""), encoding="utf-8")
+        print(f"Patched {pn_mk}: removed panel-psyche-l3a.o")
+
+    # 4. psyche/external/ext-kgsl/Kbuild: include downstream secure_buffer.h enums (matches lmi)
+    kg_kb = src / "psyche/external/ext-kgsl/Kbuild"
+    ks = kg_kb.read_text(encoding="utf-8")
+    inc_line = "ccflags-y += -include $(KGSL_PATH)/downstream_dependencies/soc/qcom/secure_buffer.h"
+    if inc_line not in ks:
+        kg_kb.write_text(ks.rstrip() + "\n\n" + inc_line + "\n", encoding="utf-8")
+        print(f"Patched {kg_kb}: added downstream secure_buffer.h include")
+
+
 def main() -> None:
     if len(sys.argv) != 2:
         sys.exit(f"Usage: {sys.argv[0]} <kernel-src-dir>")
@@ -199,6 +236,7 @@ def main() -> None:
     patch_compat_guards(src)
     patch_dpu_kms_alioth(src)
     patch_kgsl_pm_balance(src)
+    patch_build_fixes(src)
 
 
 if __name__ == "__main__":
