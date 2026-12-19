@@ -3,10 +3,10 @@ name: Build ACK 6.18 for Redmi K40 (alioth / HyperOS 4)
 on:
   workflow_dispatch:
     inputs:
-      ack_branch:
-        description: 'AOSP ACK 6.18 branch'
+      psyche_ref:
+        description: 'hanliu660-gif/android_kernel_xiaomi_psyche commit or branch'
         required: false
-        default: 'android17-6.18-lts'
+        default: '3d76c57d6d335e9c13b1efcba6882f262c2017ab'
       dtb_only:
         description: 'Build DTBs only (~1 min)'
         type: boolean
@@ -35,34 +35,37 @@ jobs:
         uses: actions/cache@v4
         with:
           path: ~/.cache/ccache
-          key: ccache-alioth-sysclang-${{ hashFiles('alioth-ack618.fragment') }}-${{ github.sha }}
+          key: ccache-alioth-psyche-kgsl-${{ hashFiles('alioth-ack618.fragment') }}-${{ github.sha }}
           restore-keys: |
-            ccache-alioth-sysclang-${{ hashFiles('alioth-ack618.fragment') }}-
-            ccache-alioth-sysclang-
+            ccache-alioth-psyche-kgsl-${{ hashFiles('alioth-ack618.fragment') }}-
+            ccache-alioth-psyche-kgsl-
 
-      - name: Cache ACK 6.18 source tree
+      - name: Cache SM8250-AC ACK 6.18 (psyche + ext-kgsl + SDE) source tree
         id: cache-src
         uses: actions/cache@v4
         with:
           path: ${{ runner.temp }}/ack-6.18
-          key: ack-src-${{ inputs.ack_branch || 'android17-6.18-lts' }}-v2
+          key: psyche-ack618-src-${{ inputs.psyche_ref || '3d76c57d6d335e9c13b1efcba6882f262c2017ab' }}
 
-      - name: Shallow-clone AOSP ACK 6.18
+      - name: Fetch SM8250-AC ACK 6.18 source (hanliu660-gif/android_kernel_xiaomi_psyche)
         if: steps.cache-src.outputs.cache-hit != 'true'
         env:
-          ACK_BRANCH: ${{ inputs.ack_branch || 'android17-6.18-lts' }}
+          PSYCHE_REF: ${{ inputs.psyche_ref || '3d76c57d6d335e9c13b1efcba6882f262c2017ab' }}
         run: |
-          git clone --depth=1 --single-branch --branch "$ACK_BRANCH" \
-            https://android.googlesource.com/kernel/common "$RUNNER_TEMP/ack-6.18"
+          mkdir -p "$RUNNER_TEMP/ack-6.18"
+          git -C "$RUNNER_TEMP/ack-6.18" init
+          git -C "$RUNNER_TEMP/ack-6.18" remote add origin https://github.com/hanliu660-gif/android_kernel_xiaomi_psyche.git
+          git -C "$RUNNER_TEMP/ack-6.18" fetch --depth=1 origin "$PSYCHE_REF"
+          git -C "$RUNNER_TEMP/ack-6.18" checkout --detach FETCH_HEAD
           git -C "$RUNNER_TEMP/ack-6.18" --no-pager log -1 --oneline
 
-      - name: Reset cached ACK 6.18 source tree to clean HEAD
+      - name: Reset cached source tree to clean HEAD
         if: steps.cache-src.outputs.cache-hit == 'true'
         run: |
           git -C "$RUNNER_TEMP/ack-6.18" reset --hard HEAD
           git -C "$RUNNER_TEMP/ack-6.18" clean -fd
 
-      - name: Build ACK 6.18 Image (full + console embedded DTB) and alioth DTBs
+      - name: Build ACK 6.18 Image (full + console embedded DTB), msm_kgsl.ko, and alioth DTBs
         env:
           SRC: ${{ runner.temp }}/ack-6.18
           OUT: ${{ runner.temp }}/out-alioth
@@ -71,7 +74,7 @@ jobs:
           KBUILD_BUILD_HOST: "alioth"
         run: bash scripts/build-ci.sh
 
-      - name: Upload kernel & DTB artifacts
+      - name: Upload kernel, msm_kgsl.ko & DTB artifacts
         uses: actions/upload-artifact@v4
         with:
           name: alioth-ack618-${{ github.run_number }}

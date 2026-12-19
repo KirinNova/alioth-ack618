@@ -1,37 +1,27 @@
 #!/system/bin/sh
 # Redmi K40 (alioth / SM8250-AC) ACK 6.18 BakaSU/KernelSU late_start service script
-# Replaces Magisk overlay.d/init.ack618.rc boot_completed and service-stop triggers.
+# Runs on ACK 6.18 (ext-kgsl + stock SDM Composer). Preserves stock QTI/Xiaomi display services.
+
+# Guard: activate only on ACK 6.18 kernels
+case "$(uname -r)" in
+    6.18*) ;;
+    *) exit 0 ;;
+esac
 
 LOG=/data/local/tmp/alioth_bakasu_service.log
 echo "=== alioth_ack618 BakaSU service.sh on $(uname -r) ===" > "$LOG"
+chmod 0644 "$LOG" 2>/dev/null || true
 
-# Guard: only run on mainline MSM DRM kernels
-if [ -c /dev/kgsl-3d0 ]; then
-    echo "Stock KGSL kernel detected; exiting." >> "$LOG"
-    exit 0
-fi
-
-# Stop conflicting Xiaomi/QTI proprietary display & legacy services during early boot
-stop_proprietary_services() {
-    for svc in \
-        vendor.displayfeature-hal-1-0 \
-        vendor.xiaomi.hardware.displayfeature_aidl-service \
-        vendor.qti.hardware.display.color-service \
-        vendor.qti.hardware.display.demura-service \
-        vendor.qti.hardware.display.config-service \
-        vendor.qdcmss \
-        vendor.dataqti \
-        loc_sys_service; do
-        if [ "$(getprop "init.svc.$svc" 2>/dev/null)" = "running" ]; then
-            stop "$svc" 2>/dev/null || true
-            echo "Stopped $svc" >> "$LOG"
-        fi
+# Keep DWC3 USB runtime PM awake early so ADB stays connected during boot
+keep_usb_awake() {
+    for udev in /sys/bus/platform/devices/a6f8800.usb /sys/bus/platform/devices/a600000.dwc3 /sys/bus/platform/devices/88e3000.phy; do
+        [ -w "$udev/power/control" ] && echo on > "$udev/power/control" 2>/dev/null || true
     done
 }
+keep_usb_awake
 
-# Poll during boot animation so proprietary display services don't stall SurfaceFlinger
-for _t in 1 2 3 4 5 6 7 8 9 10 11 12; do
-    stop_proprietary_services
+# Wait for sys.boot_completed=1 (bounded to 60s)
+for _t in $(seq 1 30); do
     [ "$(getprop sys.boot_completed 2>/dev/null)" = "1" ] && break
     sleep 2
 done
@@ -66,9 +56,6 @@ if command -v tinymix >/dev/null 2>&1; then
 fi
 
 # Re-assert DWC3 runtime PM awake after boot_completed so ADB stays connected
-for udev in /sys/bus/platform/devices/a6f8800.usb /sys/bus/platform/devices/a600000.dwc3 /sys/bus/platform/devices/88e3000.phy; do
-    [ -w "$udev/power/control" ] && echo on > "$udev/power/control" 2>/dev/null || true
-done
+keep_usb_awake
 
-stop_proprietary_services
 echo "=== alioth_ack618 BakaSU service.sh done ===" >> "$LOG"

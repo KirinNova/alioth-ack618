@@ -911,8 +911,19 @@
 	status = "okay";
 };
 
+/* Adreno 650 GPU + GMU for out-of-tree ext-kgsl (msm.skip_gpu=1 keeps mainline adreno off) */
 &gpu {
 	status = "okay";
+	qcom,chipid = <0x06050002>;
+	qcom,ubwc-mode = <4>;
+	interconnects = <&gem_noc MASTER_GRAPHICS_3D 0 &mc_virt SLAVE_EBI_CH0 0>;
+	interconnect-names = "gfx-mem";
+	qcom,bus-table-ddr = <0 0xbebc2 0x11e1a3 0x1ae1b6 0x209a8e 0x28973c 0x2dc6c0 0x3c9e30
+			      0x50a524 0x5caf6a 0x6b86db 0x7cb163>;
+	qcom,bus-table-ddr7 = <0 0xbebc2 0x11e1a3 0x1ae1b6 0x209a8e 0x28973c 0x2dc6c0 0x3c9e30
+			       0x50a524 0x5caf6a 0x6b86db 0x7cb163>;
+	qcom,bus-table-ddr8 = <0 0xbebc2 0x11e1a3 0x1ae1b6 0x209a8e 0x28973c 0x2dc6c0 0x3c9e30
+			       0x5caf6a 0x6b86db 0x7cb163 0xa3140c>;
 
 	zap-shader {
 		memory-region = <&gpu_mem>;
@@ -964,6 +975,14 @@
 	/delete-node/ opp-725000000;
 	/delete-node/ opp-700000000;
 	/delete-node/ opp-650000000;
+
+	opp-670000000 { qcom,bus-freq = <11>; qcom,bus-freq-ddr7 = <11>; qcom,bus-freq-ddr8 = <11>; };
+	opp-587000000 { qcom,bus-freq = <11>; qcom,bus-freq-ddr7 = <11>; qcom,bus-freq-ddr8 = <11>; };
+	opp-525000000 { qcom,bus-freq = <9>;  qcom,bus-freq-ddr7 = <9>;  qcom,bus-freq-ddr8 = <8>;  };
+	opp-490000000 { qcom,bus-freq = <9>;  qcom,bus-freq-ddr7 = <9>;  qcom,bus-freq-ddr8 = <8>;  };
+	opp-441600000 { qcom,bus-freq = <9>;  qcom,bus-freq-ddr7 = <9>;  qcom,bus-freq-ddr8 = <8>;  };
+	opp-400000000 { qcom,bus-freq = <7>;  qcom,bus-freq-ddr7 = <7>;  qcom,bus-freq-ddr8 = <8>;  };
+	opp-305000000 { qcom,bus-freq = <3>;  qcom,bus-freq-ddr7 = <3>;  qcom,bus-freq-ddr8 = <3>;  };
 };
 
 &mdss {
@@ -977,6 +996,7 @@
 
 &mdss_dsi0 {
 	vdda-supply = <&vreg_l9a_1p2>;
+	refgen-supply = <&alioth_refgen>;
 	status = "okay";
 
 	panel: panel@0 {
@@ -1002,6 +1022,7 @@
 &mdss_dsi0_out {
 	remote-endpoint = <&panel_in>;
 	data-lanes = <0 1 2 3>;
+	qcom,te-source = "mdp_vsync_p";
 };
 
 &mdss_dsi0_phy {
@@ -1735,6 +1756,12 @@
 		qcom,appsbl-qseecom-support;
 		qcom,commonlib64-loaded-by-uefi;
 		qcom,qsee-reentrancy-support = <2>;
+	};
+
+	alioth_refgen: regulator@88e7000 {
+		compatible = "qcom,sm8250-refgen-regulator";
+		reg = <0 0x088e7000 0 0x84>;
+		regulator-name = "refgen";
 	};
 
 	fingerprint_goodix {

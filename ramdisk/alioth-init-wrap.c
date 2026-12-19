@@ -16,6 +16,7 @@
 #include <sys/sysmacros.h>
 #include <sys/syscall.h>
 #include <sys/types.h>
+#include <sys/utsname.h>
 #include <sys/wait.h>
 #include <unistd.h>
 
@@ -359,7 +360,7 @@ static void stage_worker(int notify_fd)
 	snprintf(p_mnt, sizeof(p_mnt), "%s/1/ns/mnt", proc_base);
 	snprintf(p_root, sizeof(p_root), "%s/1/root", proc_base);
 
-	kmsg_log("v10 started: files=%zu pre_drop=%d uid=%u", g_file_count, pre_drop, (unsigned)getuid());
+	kmsg_log("v11 started: files=%zu pre_drop=%d uid=%u", g_file_count, pre_drop, (unsigned)getuid());
 
 	/*
 	 * Detect SELinux policy load via /p/self/attr/current ("u:r:kernel:s0").
@@ -462,16 +463,16 @@ static void stage_worker(int notify_fd)
 		}
 	}
 
-	/* Stock KGSL kernel safety guard */
-	struct stat st;
-	if (stat("/dev/kgsl-3d0", &st) == 0 && S_ISCHR(st.st_mode))
+	/* Kernel version safety guard: activate only on ACK 6.18 */
+	struct utsname uts;
+	if (uname(&uts) != 0 || strncmp(uts.release, "6.18", 4) != 0)
 		_exit(0);
 
 	/* Write early diagnostic trace to /dev (always tmpfs, readable by root/shell) */
 	FILE *ef = fopen(EARLY_LOG, "w");
 	if (ef) {
 		chmod(EARLY_LOG, 0644);
-		fprintf(ef, "v10 escalated=%d setns_rc=%d uid=%u before=%s after=%s fd=%d ioctl=%d(err=%d)\n",
+		fprintf(ef, "v11 escalated=%d setns_rc=%d uid=%u before=%s after=%s fd=%d ioctl=%d(err=%d)\n",
 			escalated, setns_rc, (unsigned)getuid(), before, after, ksu_fd, r2, e2);
 		fclose(ef);
 	}
@@ -486,7 +487,7 @@ static void stage_worker(int notify_fd)
 	FILE *logf = fopen(WRAP_LOG, "w");
 	if (logf) {
 		chmod(WRAP_LOG, 0644);
-		fprintf(logf, "=== alioth-init-wrap v10 (BakaSU Enforcing, chroot-isolated) ===\n");
+		fprintf(logf, "=== alioth-init-wrap v11 (BakaSU Enforcing, chroot-isolated) ===\n");
 		fprintf(logf, "escalated=%d setns_rc=%d uid=%u before=%s after=%s fd=%d ioctl=%d(err=%d)\n",
 			escalated, setns_rc, (unsigned)getuid(), before, after, ksu_fd, r2, e2);
 		fflush(logf);
@@ -572,7 +573,7 @@ static void stage_worker(int notify_fd)
 		}
 	}
 
-	/* Run post-fs-data.sh to bind HWC3-DRM, Turnip, /dev/dri & restart composer */
+	/* Run post-fs-data.sh for ext-kgsl + stock SDM Composer props, node labels & USB PM */
 	if (access(TARGET_ROOT "/post-fs-data.sh", R_OK) == 0) {
 		char *sh_argv[] = {
 			"/system/bin/sh", TARGET_ROOT "/post-fs-data.sh", NULL
@@ -587,15 +588,37 @@ static void stage_worker(int notify_fd)
 	}
 
 	if (logf) {
-		fprintf(logf, "=== alioth-init-wrap v10 done ===\n");
+		fprintf(logf, "=== alioth-init-wrap v11 done ===\n");
 		fclose(logf);
 		chmod(WRAP_LOG, 0644);
 	}
 	_exit(0);
 }
 
+static void load_alioth_kgsl(void)
+{
+	struct utsname uts;
+	if (uname(&uts) != 0 || strncmp(uts.release, "6.18", 4) != 0)
+		return;
+	int fd = open("/msm_kgsl.ko", O_RDONLY | O_CLOEXEC | O_NOFOLLOW);
+	if (fd < 0) {
+		if (errno != ENOENT)
+			kmsg_log("open(/msm_kgsl.ko) failed errno=%d", errno);
+		return;
+	}
+	errno = 0;
+	long rc = syscall(SYS_finit_module, fd, "", 0);
+	int err = errno;
+	close(fd);
+	if (rc == 0)
+		kmsg_log("loaded /msm_kgsl.ko at PID 1 (ext-kgsl ready)");
+	else
+		kmsg_log("finit_module(/msm_kgsl.ko) failed rc=%ld errno=%d", rc, err);
+}
+
 int main(int argc, char **argv)
 {
+	load_alioth_kgsl();
 	int pipefd[2];
 	if (pipe(pipefd) == 0) {
 		pid_t pid = fork();

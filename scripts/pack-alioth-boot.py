@@ -5,11 +5,12 @@ Supports two modes (100% Magisk-free, strictly SELinux Enforcing):
   1. Kernel-only mode (default):
        Replaces only the ARM64 Image (with embedded hardened alioth DTB +
        CONFIG_EXTRA_FIRMWARE) while keeping the stock boot v3 ramdisk untouched.
-  2. Zero-module standalone boot.img mode (--standalone-payload <dir>):
+  2. Zero-module standalone boot.img mode (--standalone-payload <dir> [--kgsl-ko <ko>]):
        Repacks the stock boot v3 ramdisk by renaming stock /init -> /init.stock,
-       installing the static ARM64 ramdisk/alioth-init-wrap as /init, and
-       embedding /alioth_payload/* (Turnip, HWC3-DRM, sepolicy.rule, scripts)
-       directly inside boot.img so no separate BakaSU module zip is needed.
+       installing the static ARM64 ramdisk/alioth-init-wrap as /init, placing
+       /msm_kgsl.ko at ramdisk root for PID 1 finit_module loading, and embedding
+       /alioth_payload/* (sepolicy.rule, post-fs-data.sh, service.sh) directly
+       inside boot.img so no separate BakaSU module zip is needed.
 
 The optional --base-vendor-boot output updates the vendor_boot DTB while keeping
 the stock vendor ramdisk and cmdline.
@@ -80,7 +81,6 @@ def parse_newc_cpio(raw):
     pos = 0
     n = len(raw)
     while pos + 110 <= n:
-        # Skip trailing NUL padding between concatenated CPIO members
         while pos < n and raw[pos] == 0:
             pos += 1
         if pos + 110 > n:
@@ -108,9 +108,9 @@ def parse_newc_cpio(raw):
     return entries
 
 
-def inject_standalone_payload(ramdisk, payload_dir, init_wrap_path):
+def inject_standalone_payload(ramdisk, payload_dir, init_wrap_path, kgsl_ko_path=None):
     """Rename stock /init -> /init.stock, install static alioth-init-wrap as /init,
-    and pack payload_dir into /alioth_payload/ inside the boot v3 ramdisk."""
+    optionally embed /msm_kgsl.ko at ramdisk root, and pack payload_dir into /alioth_payload/."""
     payload_root = Path(payload_dir)
     if not payload_root.is_dir():
         raise SystemExit(f"Standalone payload directory not found: {payload_dir}")
@@ -136,17 +136,25 @@ def inject_standalone_payload(ramdisk, payload_dir, init_wrap_path):
     if wrap_bytes[:4] != b"\x7fELF":
         raise SystemExit(f"{init_wrap}: not a valid ELF binary")
 
+    kgsl_bytes = None
+    if kgsl_ko_path:
+        kp = Path(kgsl_ko_path)
+        if not kp.is_file():
+            raise SystemExit(f"ext-kgsl module not found: {kgsl_ko_path}")
+        kgsl_bytes = kp.read_bytes()
+        if kgsl_bytes[:4] != b"\x7fELF":
+            raise SystemExit(f"{kgsl_ko_path}: not a valid ELF kernel module")
+
     was_gzip = gzip_magic(ramdisk)
     raw_cpio = gzip.decompress(ramdisk) if was_gzip else ramdisk
     entries = parse_newc_cpio(raw_cpio)
 
-    # Rename stock /init -> /init.stock (idempotent if already renamed)
     has_stock_init = any(e["name"] in ("init.stock", "./init.stock") for e in entries)
     renamed = False
     cleaned = []
     for e in entries:
         nm = e["name"].lstrip("./")
-        if nm == "alioth_payload" or nm.startswith("alioth_payload/"):
+        if nm == "alioth_payload" or nm.startswith("alioth_payload/") or nm == "msm_kgsl.ko":
             continue
         if nm == "init" and not has_stock_init:
             e["name"] = "init.stock"
@@ -165,7 +173,13 @@ def inject_standalone_payload(ramdisk, payload_dir, init_wrap_path):
             "devmaj": 0, "devmin": 0, "rdevmaj": 0, "rdevmin": 0,
         })
 
-    # Add /alioth_payload tree (skip redundant firmware/ since kernel has CONFIG_EXTRA_FIRMWARE)
+    if kgsl_bytes is not None:
+        cleaned.append({
+            "name": "msm_kgsl.ko", "data": kgsl_bytes, "mode": stat.S_IFREG | 0o644,
+            "uid": 0, "gid": 0, "nlink": 1, "mtime": 0,
+            "devmaj": 0, "devmin": 0, "rdevmaj": 0, "rdevmin": 0,
+        })
+
     seen_dirs = set()
 
     def ensure_dir(rel_dir):
@@ -191,9 +205,7 @@ def inject_standalone_payload(ramdisk, payload_dir, init_wrap_path):
             arc = "alioth_payload/" + rel
             ensure_dir(os.path.dirname(arc))
             mode = stat.S_IFREG | (src.stat().st_mode & 0o777)
-            if fname.endswith(".sh") or fname in (
-                "android.hardware.composer.hwc3-service.drm", "alioth-vibrator-hal"
-            ):
+            if fname.endswith(".sh") or fname == "alioth-vibrator-hal":
                 mode = stat.S_IFREG | 0o755
             cleaned.append({
                 "name": arc, "data": src.read_bytes(), "mode": mode,
@@ -210,12 +222,14 @@ def inject_standalone_payload(ramdisk, payload_dir, init_wrap_path):
             e["devmaj"], e["devmin"], e["rdevmaj"], e["rdevmin"],
         ))
     buf.extend(cpio_entry("TRAILER!!!", b"", 0, 0))
-    print(f"[OK] ramdisk standalone payload: {added_files} files injected (init_wrapped={renamed or has_stock_init})")
+    print(f"[OK] ramdisk standalone payload: {added_files} files injected "
+          f"(init_wrapped={renamed or has_stock_init}, kgsl_ko={kgsl_bytes is not None})")
     return gzip.compress(bytes(buf), mtime=0, compresslevel=6) if was_gzip else bytes(buf)
 
 
 DEFAULT_BOOT_CMDLINE = (
     "panic=0 "
+    "msm.skip_gpu=1 "
     "initcall_blacklist=amba_stub_drv_init,regulator_init_complete,of_platform_sync_state_init "
     "usbcore.autosuspend=-1 "
     "kernelsu.allow_shell=1"
@@ -293,10 +307,12 @@ def main():
     ap.add_argument("--dtb", help="hardened alioth DTB (required when --base-vendor-boot is used)")
     ap.add_argument("--standalone-payload", default=None,
                     help="directory (e.g. bakasu-module) to embed directly into boot.img ramdisk (zero-module mode)")
+    ap.add_argument("--kgsl-ko", default=None,
+                    help="path to msm_kgsl.ko to embed at ramdisk root /msm_kgsl.ko for PID 1 loading")
     ap.add_argument("--init-wrap", default=str(repo_root / "ramdisk/alioth-init-wrap"),
                     help="static ARM64 alioth-init-wrap binary for --standalone-payload")
     ap.add_argument("--boot-cmdline", default=DEFAULT_BOOT_CMDLINE,
-                    help="override boot v3 header cmdline (default preserves simpledrm + enables BakaSU shell)")
+                    help="override boot v3 header cmdline (default sets msm.skip_gpu=1 + BakaSU shell)")
     ap.add_argument("--cmdline", help="override vendor_boot cmdline")
     ap.add_argument("--out-boot", "-o", default="boot-alioth-ack618.img")
     ap.add_argument("--out-vendor-boot", default="vendor_boot-alioth-ack618.img")
@@ -311,7 +327,9 @@ def main():
 
     ramdisk = base["ramdisk"]
     if args.standalone_payload:
-        ramdisk = inject_standalone_payload(ramdisk, args.standalone_payload, args.init_wrap)
+        ramdisk = inject_standalone_payload(
+            ramdisk, args.standalone_payload, args.init_wrap, args.kgsl_ko
+        )
     write_boot_v3(base, kernel, ramdisk, args.out_boot, args.boot_cmdline)
 
     if args.base_vendor_boot:

@@ -1,0 +1,205 @@
+#!/usr/bin/env python3
+"""Adapt hanliu660-gif/android_kernel_xiaomi_psyche (SM8250-AC ACK 6.18) for Redmi K40 (alioth).
+
+1. Extends shared SM8250-AC / HyperOS display, SDE, DSI, PHY, DPU, clock, ICE, UFS,
+   and out-of-tree ext-kgsl compatibility guards from xiaomi,psyche to xiaomi,alioth.
+2. Sets the exact K40 (alioth) stock panel name in dpu_kms.c connector capabilities
+   ("xiaomi 38 08 0a cmd mode dsc dsi panel") and attaches bl_scale / sv_bl_scale
+   properties on DSI connectors (matching lmi kernel-6.18-main).
+3. Applies lmi's runtime PM balance fix in ext-kgsl kgsl_open() (use_pm guard +
+   pm_runtime_resume_and_get).
+"""
+import sys
+from pathlib import Path
+
+ALIOTH_COMPAT_FILES = [
+    # Clocks (fixes disp_cc_mdss_pclk0_clk_src 1.10 Gbps frac table & dispcc boot handoff)
+    "drivers/clk/qcom/clk-rcg2.c",
+    "drivers/clk/qcom/dispcc-sm8250.c",
+    # DRM core & SDE atomic uAPI fences (output_fence / retire_fence / input_fence)
+    "drivers/gpu/drm/drm_atomic_helper.c",
+    "drivers/gpu/drm/drm_atomic_uapi.c",
+    # DPU / SDE capabilities, DSPP color pipeline, CRTC fences, 8-bit plane alpha, VIG props
+    "drivers/gpu/drm/msm/disp/dpu1/dpu_crtc.c",
+    "drivers/gpu/drm/msm/disp/dpu1/dpu_encoder.c",
+    "drivers/gpu/drm/msm/disp/dpu1/dpu_encoder_phys_cmd.c",
+    "drivers/gpu/drm/msm/disp/dpu1/dpu_kms.c",
+    "drivers/gpu/drm/msm/disp/dpu1/dpu_plane.c",
+    # DSI host (1.10 Gbps stock rate, DMA FIFO ctrl init fixing dsi_cmd_dma_tx timeout, cont_splash)
+    "drivers/gpu/drm/msm/dsi/dsi_host.c",
+    "drivers/gpu/drm/msm/dsi/phy/dsi_phy.c",
+    "drivers/gpu/drm/msm/dsi/phy/dsi_phy_7nm.c",
+    # MSM core display handoff
+    "drivers/gpu/drm/msm/msm_atomic.c",
+    "drivers/gpu/drm/msm/msm_fbdev.c",
+    "drivers/gpu/drm/msm/msm_kms.c",
+    "drivers/gpu/drm/msm/msm_mdss.c",
+    # SM8250 UFS Inline Crypto Engine & legacy UFS_IOCTL_QUERY (0x5388 for librpmb.so)
+    "drivers/soc/qcom/ice.c",
+    "drivers/ufs/core/psyche-ufs-query.h",
+    # Out-of-tree ext-kgsl (Adreno 650 4-ringbuffer preemption, context-switch bracket, ABI prefix)
+    "psyche/external/ext-kgsl/adreno_a6xx_preempt.c",
+    "psyche/external/ext-kgsl/adreno_a6xx_ringbuffer.c",
+    "psyche/external/ext-kgsl/kgsl_drawobj.c",
+]
+
+OLD_COMPAT = 'of_machine_is_compatible("xiaomi,psyche")'
+NEW_COMPAT = '(of_machine_is_compatible("xiaomi,psyche") || of_machine_is_compatible("xiaomi,alioth"))'
+
+
+def patch_compat_guards(src: Path) -> None:
+    patched = 0
+    for rel in ALIOTH_COMPAT_FILES:
+        p = src / rel
+        if not p.is_file():
+            sys.exit(f"ERROR: expected psyche source file missing: {p}")
+        s = p.read_text(encoding="utf-8")
+        if NEW_COMPAT in s:
+            continue
+        if OLD_COMPAT not in s:
+            sys.exit(f"ERROR: {OLD_COMPAT} not found in {rel}")
+        # Handle negated form !of_machine_is_compatible("xiaomi,psyche") safely because
+        # NEW_COMPAT is parenthesized: !(A || B)
+        s = s.replace(OLD_COMPAT, NEW_COMPAT)
+        p.write_text(s, encoding="utf-8")
+        patched += 1
+    print(f"Patched xiaomi,alioth compat guards in {patched}/{len(ALIOTH_COMPAT_FILES)} files")
+
+
+def patch_dpu_kms_alioth(src: Path) -> None:
+    p = src / "drivers/gpu/drm/msm/disp/dpu1/dpu_kms.c"
+    s = p.read_text(encoding="utf-8")
+
+    # 1. Expose exact K40 (alioth) panel name from AstideLabs/MiCode panel DTSI
+    old_panel_caps = (
+        '\t\tret = psyche_attach_caps(dev, &conn->base, prop,\n'
+        '\t\t\t\t\t "display type=primary\\n"\n'
+        '\t\t\t\t\t "panel mode=command\\n"\n'
+        '\t\t\t\t\t "panel name=xiaomi 42 02 0a cmd dsc dsi panel\\n");'
+    )
+    new_panel_caps = (
+        '\t\tret = psyche_attach_caps(dev, &conn->base, prop,\n'
+        '\t\t\t\t\t of_machine_is_compatible("xiaomi,alioth") ?\n'
+        '\t\t\t\t\t "display type=primary\\n"\n'
+        '\t\t\t\t\t "panel mode=command\\n"\n'
+        '\t\t\t\t\t "panel name=xiaomi 38 08 0a cmd mode dsc dsi panel\\n" :\n'
+        '\t\t\t\t\t "display type=primary\\n"\n'
+        '\t\t\t\t\t "panel mode=command\\n"\n'
+        '\t\t\t\t\t "panel name=xiaomi 42 02 0a cmd dsc dsi panel\\n");'
+    )
+    if "xiaomi 38 08 0a cmd mode dsc dsi panel" not in s:
+        if old_panel_caps not in s:
+            sys.exit(f"ERROR: panel name anchor not found in {p}")
+        s = s.replace(old_panel_caps, new_panel_caps, 1)
+
+    # 2. Attach bl_scale (0..1024) & sv_bl_scale (0..65535) on DSI connector (matches lmi)
+    if '"bl_scale"' not in s:
+        old_decl = '\tstruct drm_property *output_fence, *output_fence_offset;\n'
+        new_decl = (
+            '\tstruct drm_property *output_fence, *output_fence_offset;\n'
+            '\tstruct drm_property *bl_scale, *sv_bl_scale;\n'
+        )
+        if old_decl not in s:
+            sys.exit(f"ERROR: output_fence decl anchor not found in {p}")
+        s = s.replace(old_decl, new_decl, 1)
+
+        old_create = (
+            '\toutput_fence_offset = drm_property_create_range(dev, DRM_MODE_PROP_ATOMIC,\n'
+            '\t\t\t\t\t\t\t"output_fence_offset", 0, 1);\n'
+            '\tif (!output_fence_offset)\n'
+            '\t\treturn -ENOMEM;\n'
+        )
+        new_create = (
+            old_create +
+            '\tbl_scale = drm_property_create_range(dev, 0, "bl_scale", 0, 1024);\n'
+            '\tsv_bl_scale = drm_property_create_range(dev, 0, "sv_bl_scale", 0, 65535);\n'
+            '\tif (!bl_scale || !sv_bl_scale)\n'
+            '\t\treturn -ENOMEM;\n'
+        )
+        if old_create not in s:
+            sys.exit(f"ERROR: output_fence_offset create anchor not found in {p}")
+        s = s.replace(old_create, new_create, 1)
+
+        old_attach = '\t\tdrm_object_attach_property(&conn->base, retire_fence, 0);\n'
+        new_attach = (
+            '\t\tdrm_object_attach_property(&conn->base, retire_fence, 0);\n'
+            '\t\tdrm_object_attach_property(&conn->base, bl_scale, 1024);\n'
+            '\t\tdrm_object_attach_property(&conn->base, sv_bl_scale, 65535);\n'
+        )
+        if old_attach not in s:
+            sys.exit(f"ERROR: retire_fence attach anchor not found in {p}")
+        s = s.replace(old_attach, new_attach, 1)
+
+    p.write_text(s, encoding="utf-8")
+    print(f"Patched {p} with alioth panel name and bl_scale/sv_bl_scale")
+
+
+def patch_kgsl_pm_balance(src: Path) -> None:
+    """Fix pm_runtime_put() mismatch on kgsl_open() error path (matches lmi psyche-lmi.patch)."""
+    p = src / "psyche/external/ext-kgsl/kgsl.c"
+    s = p.read_text(encoding="utf-8")
+    if "bool use_pm;" in s:
+        print(f"Already patched {p} PM balance")
+        return
+
+    old_head = (
+        '\tstruct kgsl_device *device;\n'
+        '\tunsigned int minor = iminor(inodep);\n'
+        '\n'
+        '\tdevice = kgsl_get_minor(minor);\n'
+        '\tif (device == NULL) {\n'
+        '\t\tpr_err("kgsl: No device found\\n");\n'
+        '\t\treturn -ENODEV;\n'
+        '\t}\n'
+        '\n'
+        '\tif (!of_device_is_compatible(device->pdev->dev.of_node, "qcom,adreno")) {\n'
+        '\t\tresult = pm_runtime_get_sync(&device->pdev->dev);\n'
+    )
+    new_head = (
+        '\tstruct kgsl_device *device;\n'
+        '\tunsigned int minor = iminor(inodep);\n'
+        '\tbool use_pm;\n'
+        '\n'
+        '\tdevice = kgsl_get_minor(minor);\n'
+        '\tif (device == NULL) {\n'
+        '\t\tpr_err("kgsl: No device found\\n");\n'
+        '\t\treturn -ENODEV;\n'
+        '\t}\n'
+        '\n'
+        '\tuse_pm = !of_device_is_compatible(device->pdev->dev.of_node, "qcom,adreno");\n'
+        '\tif (use_pm) {\n'
+        '\t\tresult = pm_runtime_resume_and_get(&device->pdev->dev);\n'
+    )
+    old_err = (
+        '\tif (result) {\n'
+        '\t\tfilep->private_data = NULL;\n'
+        '\t\tkfree(dev_priv);\n'
+        '\t\tpm_runtime_put(&device->pdev->dev);\n'
+        '\t}\n'
+    )
+    new_err = (
+        '\tif (result) {\n'
+        '\t\tfilep->private_data = NULL;\n'
+        '\t\tkfree(dev_priv);\n'
+        '\t\tif (use_pm)\n'
+        '\t\t\tpm_runtime_put(&device->pdev->dev);\n'
+        '\t}\n'
+    )
+    if old_head not in s or old_err not in s:
+        sys.exit(f"ERROR: kgsl_open PM anchors not found in {p}")
+    s = s.replace(old_head, new_head, 1).replace(old_err, new_err, 1)
+    p.write_text(s, encoding="utf-8")
+    print(f"Patched {p} kgsl_open() runtime PM balance")
+
+
+def main() -> None:
+    if len(sys.argv) != 2:
+        sys.exit(f"Usage: {sys.argv[0]} <kernel-src-dir>")
+    src = Path(sys.argv[1])
+    patch_compat_guards(src)
+    patch_dpu_kms_alioth(src)
+    patch_kgsl_pm_balance(src)
+
+
+if __name__ == "__main__":
+    main()

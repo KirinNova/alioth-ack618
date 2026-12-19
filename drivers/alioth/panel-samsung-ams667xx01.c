@@ -5,6 +5,7 @@
 #include <linux/delay.h>
 #include <linux/gpio/consumer.h>
 #include <linux/module.h>
+#include <linux/mutex.h>
 #include <linux/of.h>
 #include <linux/regulator/consumer.h>
 
@@ -25,6 +26,8 @@ struct ams667xx01 {
 	const struct panel_desc *desc;
 	struct regulator_bulk_data supplies[2];
 	struct gpio_desc *reset_gpio;
+	struct mutex lock;
+	bool prepared;
 };
 
 struct panel_desc {
@@ -306,6 +309,10 @@ static int ams667xx01_prepare(struct drm_panel *panel)
 
 	msleep(28);
 
+	mutex_lock(&ctx->lock);
+	ctx->prepared = true;
+	mutex_unlock(&ctx->lock);
+
 	return 0;
 }
 
@@ -365,6 +372,10 @@ static int ams667xx01_unprepare(struct drm_panel *panel)
 {
 	struct ams667xx01 *ctx = to_ams667xx01(panel);
 
+	mutex_lock(&ctx->lock);
+	ctx->prepared = false;
+	mutex_unlock(&ctx->lock);
+
 	gpiod_set_value_cansleep(ctx->reset_gpio, 1);
 	/* Official qcom,mdss-dsi-reset-powerdown-delay = <10> */
 	usleep_range(10000, 11000);
@@ -419,13 +430,21 @@ static const struct drm_panel_funcs ams667xx01_panel_funcs = {
 static int ams667xx01_bl_update_status(struct backlight_device *bl)
 {
 	struct mipi_dsi_device *dsi = bl_get_data(bl);
+	struct ams667xx01 *ctx = mipi_dsi_get_drvdata(dsi);
 	u16 brightness = backlight_get_brightness(bl);
 	int ret;
+
+	mutex_lock(&ctx->lock);
+	if (!ctx->prepared) {
+		mutex_unlock(&ctx->lock);
+		return 0;
+	}
 
 	dsi->mode_flags &= ~MIPI_DSI_MODE_LPM;
 
 	ret = mipi_dsi_dcs_set_display_brightness_large(dsi, brightness);
 	dsi->mode_flags |= MIPI_DSI_MODE_LPM;
+	mutex_unlock(&ctx->lock);
 	if (ret < 0)
 		return ret;
 
@@ -446,7 +465,8 @@ ams667xx01_create_backlight(struct mipi_dsi_device *dsi)
 		.max_brightness = 2047,
 	};
 
-	return devm_backlight_device_register(dev, dev_name(dev), dev, dsi,
+	/* Native QCOM SDM HWC / Android Lights HAL backlight device name */
+	return devm_backlight_device_register(dev, "panel0-backlight", dev, dsi,
 						  &ams667xx01_bl_ops, &props);
 }
 
@@ -482,6 +502,7 @@ static int ams667xx01_probe(struct mipi_dsi_device *dsi)
 	if (ret < 0)
 		return dev_err_probe(dev, ret, "Failed to get orientation\n");
 
+	mutex_init(&ctx->lock);
 	ctx->dsi = dsi;
 	mipi_dsi_set_drvdata(dsi, ctx);
 

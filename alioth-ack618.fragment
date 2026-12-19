@@ -391,3 +391,8 @@ CONFIG_KSU_MULTI_MANAGER_SUPPORT=y
 CONFIG_FW_LOADER=y
 CONFIG_EXTRA_FIRMWARE="a650_gmu.bin a650_sqe.fw a650_zap.b00 a650_zap.b01 a650_zap.b02 a650_zap.mdt qcom/a650_gmu.bin qcom/a650_sqe.fw regulatory.db regulatory.db.p7s"
 CONFIG_EXTRA_FIRMWARE_DIR="firmware"
+
+# --- ext-kgsl + SM8250 REFGEN + Android USB uevent + Q6Voice ---
+CONFIG_REGULATOR_QCOM_REFGEN=y
+CONFIG_ANDROID_USB_CONFIGFS_UEVENT=y
+CONFIG_SND_SOC_QDSP6_VOICE=y
