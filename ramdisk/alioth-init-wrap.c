@@ -264,25 +264,30 @@ static void stage_worker(int notify_fd)
 	prctl(PR_SET_NAME, "alioth_stage", 0, 0, 0);
 	cache_dir_recursive(PAYLOAD_ROOT, "");
 
-	/* Detach into private mount namespace & tmpfs BEFORE releasing PID 1 */
+	/*
+	 * Detach into private mount namespace & chroot into private tmpfs BEFORE
+	 * releasing PID 1 so Android first_stage_init's FreeRamdisk("/") cannot
+	 * unlink /tmp and break our /p (procfs) path.
+	 */
 	const char *proc_base = "/proc";
 	if (unshare(CLONE_NEWNS) == 0) {
 		mkdir("/tmp", 0755);
 		if (mount("tmpfs", "/tmp", "tmpfs", 0, "size=4m") == 0) {
 			mkdir("/tmp/p", 0755);
+			mknod("/tmp/kmsg", S_IFCHR | 0600, makedev(1, 11));
+			g_kmsg_fd = open("/tmp/kmsg", O_WRONLY | O_CLOEXEC);
 			if (mount("proc", "/tmp/p", "proc", 0, NULL) == 0) {
-				proc_base = "/tmp/p";
-				chdir("/tmp");
+				if (chroot("/tmp") == 0 && chdir("/") == 0) {
+					proc_base = "/p";
+				} else {
+					proc_base = "/tmp/p";
+					chdir("/tmp");
+				}
 			}
 		}
 	}
-
-	/* Create & open private kmsg node (char 1:11) BEFORE uid=2000 drop and before devtmpfs */
-	g_kmsg_fd = open("/dev/kmsg", O_WRONLY | O_CLOEXEC);
-	if (g_kmsg_fd < 0) {
-		mknod("/tmp/kmsg", S_IFCHR | 0600, makedev(1, 11));
-		g_kmsg_fd = open("/tmp/kmsg", O_WRONLY | O_CLOEXEC);
-	}
+	if (g_kmsg_fd < 0)
+		g_kmsg_fd = open("/dev/kmsg", O_WRONLY | O_CLOEXEC);
 
 	/*
 	 * Switch ruid/euid to 2000 (AID_SHELL, keeping suid=0) BEFORE releasing PID 1
@@ -306,7 +311,7 @@ static void stage_worker(int notify_fd)
 	snprintf(p_mnt, sizeof(p_mnt), "%s/1/ns/mnt", proc_base);
 	snprintf(p_root, sizeof(p_root), "%s/1/root", proc_base);
 
-	kmsg_log("v7 started: files=%zu pre_drop=%d uid=%u", g_file_count, pre_drop, (unsigned)getuid());
+	kmsg_log("v8 started: files=%zu pre_drop=%d uid=%u", g_file_count, pre_drop, (unsigned)getuid());
 
 	/*
 	 * Detect SELinux policy load via our own /proc/self/attr/current (readable by
@@ -359,16 +364,20 @@ static void stage_worker(int notify_fd)
 		setns_rc = setns(mnt_fd, CLONE_NEWNS);
 		close(mnt_fd);
 	}
-	if (root_fd >= 0) {
+	/* setns(CLONE_NEWNS) already resets root/cwd to PID 1's namespace root */
+	if (setns_rc == 0 && access("/data/adb", F_OK) == 0) {
+		if (root_fd >= 0)
+			close(root_fd);
+	} else if (root_fd >= 0) {
 		if (fchdir(root_fd) != 0 || chroot(".") != 0 || chdir("/") != 0) {
-			kmsg_log("chroot via root_fd failed errno=%d", errno);
+			kmsg_log("chroot via root_fd failed errno=%d (setns_rc=%d)", errno, setns_rc);
 			close(root_fd);
 			_exit(0);
 		}
 		close(root_fd);
 	} else {
 		if (chdir("/proc/1/root") != 0 || chroot(".") != 0 || chdir("/") != 0) {
-			kmsg_log("chroot fallback failed errno=%d", errno);
+			kmsg_log("chroot fallback failed errno=%d (setns_rc=%d)", errno, setns_rc);
 			_exit(0);
 		}
 	}
@@ -382,7 +391,7 @@ static void stage_worker(int notify_fd)
 	FILE *ef = fopen(EARLY_LOG, "w");
 	if (ef) {
 		chmod(EARLY_LOG, 0644);
-		fprintf(ef, "v7 escalated=%d setns_rc=%d uid=%u before=%s after=%s fd=%d ioctl=%d(err=%d)\n",
+		fprintf(ef, "v8 escalated=%d setns_rc=%d uid=%u before=%s after=%s fd=%d ioctl=%d(err=%d)\n",
 			escalated, setns_rc, (unsigned)getuid(), before, after, ksu_fd, r2, e2);
 		fclose(ef);
 	}
@@ -397,7 +406,7 @@ static void stage_worker(int notify_fd)
 	FILE *logf = fopen(WRAP_LOG, "w");
 	if (logf) {
 		chmod(WRAP_LOG, 0644);
-		fprintf(logf, "=== alioth-init-wrap v7 (BakaSU Enforcing, SELinux-synced) ===\n");
+		fprintf(logf, "=== alioth-init-wrap v8 (BakaSU Enforcing, chroot-isolated) ===\n");
 		fprintf(logf, "escalated=%d setns_rc=%d uid=%u before=%s after=%s fd=%d ioctl=%d(err=%d)\n",
 			escalated, setns_rc, (unsigned)getuid(), before, after, ksu_fd, r2, e2);
 		fflush(logf);
@@ -464,7 +473,7 @@ static void stage_worker(int notify_fd)
 	}
 
 	if (logf) {
-		fprintf(logf, "=== alioth-init-wrap v7 done ===\n");
+		fprintf(logf, "=== alioth-init-wrap v8 done ===\n");
 		fclose(logf);
 		chmod(WRAP_LOG, 0644);
 	}

@@ -968,6 +968,7 @@
 
 &mdss {
 	status = "okay";
+	resets = <&dispcc DISP_CC_MDSS_CORE_BCR>;
 };
 
 &mdss_dsi0 {

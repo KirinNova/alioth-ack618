@@ -54,7 +54,8 @@ static struct kmsg_dumper alioth_diag_dumper = {
 
 static int alioth_diag_proc_show(struct seq_file *m, void *v)
 {
-	alioth_diag_capture_kmsg();
+	if (!alioth_diag_len)
+		alioth_diag_capture_kmsg();
 	if (alioth_diag_buf && alioth_diag_len)
 		seq_write(m, alioth_diag_buf, alioth_diag_len);
 	return 0;
@@ -66,9 +67,10 @@ static int __init alioth_diag_kmsg_init(void)
 	if (!alioth_diag_buf)
 		return -ENOMEM;
 
+	alioth_diag_capture_kmsg();
 	kmsg_dump_register(&alioth_diag_dumper);
 	proc_create_single("alioth_boot_kmsg", 0444, NULL, alioth_diag_proc_show);
-	pr_info("alioth-ack618: diagnostic kmsg dumper ready (/proc/alioth_boot_kmsg)\n");
+	pr_info("alioth-ack618: diagnostic kmsg dumper ready (/proc/alioth_boot_kmsg, frozen=%zuB)\n", alioth_diag_len);
 	return 0;
 }
 late_initcall(alioth_diag_kmsg_init);
