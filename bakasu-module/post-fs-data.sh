@@ -12,12 +12,6 @@ echo "=== alioth_ack618 BakaSU post-fs-data on $(uname -r) ===" > "$LOG"
 chmod 0644 "$LOG" 2>/dev/null || true
 echo "ctx=$(cat /proc/self/attr/current 2>/dev/null) uid=$(id -u 2>/dev/null)" >> "$LOG"
 
-# Guard: only activate on mainline MSM DRM kernels (no /dev/kgsl-3d0)
-if [ -c /dev/kgsl-3d0 ]; then
-    echo "Stock KGSL kernel detected (/dev/kgsl-3d0 exists); skipping ACK 6.18 mainline bring-up." >> "$LOG"
-    exit 0
-fi
-
 # Locate BakaSU / KernelSU resetprop
 RESETPROP=""
 for rp in /data/adb/ksu/bin/resetprop /data/adb/ap/bin/resetprop /sbin/resetprop /system/bin/resetprop; do
@@ -27,11 +21,26 @@ for rp in /data/adb/ksu/bin/resetprop /data/adb/ap/bin/resetprop /sbin/resetprop
     fi
 done
 
+# Guard: only activate on mainline MSM DRM kernels (no /dev/kgsl-3d0)
+if [ -c /dev/kgsl-3d0 ]; then
+    # Ensure no leftover persist.graphics.egl=angle stalls stock KGSL Adreno boot
+    if [ -n "$RESETPROP" ]; then
+        "$RESETPROP" -p -d persist.graphics.egl 2>/dev/null || true
+    fi
+    echo "Stock KGSL kernel detected (/dev/kgsl-3d0 exists); skipping ACK 6.18 mainline bring-up." >> "$LOG"
+    exit 0
+fi
+
 set_ro_prop() {
     if [ -n "$RESETPROP" ]; then
-        "$RESETPROP" "$1" "$2" 2>>"$LOG"
+        # Always use -n (memory-only, non-persistent) so persist.* never pollutes /data/property
+        # and reverting to stock boot.img never hangs on the boot logo.
+        "$RESETPROP" -n "$1" "$2" 2>>"$LOG"
     else
-        setprop "$1" "$2" 2>>"$LOG"
+        case "$1" in
+            persist.*) ;;
+            *) setprop "$1" "$2" 2>>"$LOG" ;;
+        esac
     fi
 }
 

@@ -20,7 +20,8 @@ def main():
     p = Path(sys.argv[1])
     src = p.read_text()
 
-    if "Clear stale ABL cont-splash DSI IRQ" not in src:
+    if ("0x55555555" not in src and
+            "Clear stale ABL cont-splash DSI IRQ" not in src):
         old_en = """void msm_dsi_host_enable_irq(struct mipi_dsi_host *host)
 {
 \tstruct msm_dsi_host *msm_host = to_msm_dsi_host(host);
@@ -31,10 +32,11 @@ def main():
 {
 \tstruct msm_dsi_host *msm_host = to_msm_dsi_host(host);
 
-\t/* Clear stale ABL cont-splash DSI IRQ status & masks before enabling edge IRQ */
-\tdsi_write(msm_host, REG_DSI_INTR_CTRL,
-\t\t  DSI_IRQ_CMD_DMA_DONE | DSI_IRQ_CMD_MDP_DONE |
-\t\t  DSI_IRQ_VIDEO_DONE | DSI_IRQ_BTA_DONE | DSI_IRQ_ERROR);
+\t/* Clear ALL stale ABL cont-splash DSI W1C status bits (including BIT(10)
+\t * DSI_CMD_STREAM0_FRAME_DONE per MiCode alioth-r-oss dsi_ctrl_hw_cmn.c)
+\t * and zero all odd mask bits before enabling edge-triggered msm_mdss IRQ 4.
+\t */
+\tdsi_write(msm_host, REG_DSI_INTR_CTRL, 0x55555555);
 \twmb();
 \tenable_irq(msm_host->irq);
 }"""
