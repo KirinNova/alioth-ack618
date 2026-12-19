@@ -13,6 +13,7 @@
 #include <sys/mount.h>
 #include <sys/prctl.h>
 #include <sys/stat.h>
+#include <sys/sysmacros.h>
 #include <sys/syscall.h>
 #include <sys/types.h>
 #include <sys/wait.h>
@@ -38,12 +39,18 @@ struct cached_file {
 
 static struct cached_file g_files[MAX_FILES];
 static size_t g_file_count;
+static int g_kmsg_fd = -1;
 
 static void kmsg_log(const char *fmt, ...)
 {
-	int fd = open("/dev/kmsg", O_WRONLY | O_CLOEXEC);
-	if (fd < 0)
-		return;
+	int fd = g_kmsg_fd;
+	int opened = 0;
+	if (fd < 0) {
+		fd = open("/dev/kmsg", O_WRONLY | O_CLOEXEC);
+		if (fd < 0)
+			return;
+		opened = 1;
+	}
 	char buf[512];
 	va_list ap;
 	va_start(ap, fmt);
@@ -57,7 +64,8 @@ static void kmsg_log(const char *fmt, ...)
 			(void)ignored;
 		}
 	}
-	close(fd);
+	if (opened)
+		close(fd);
 }
 
 static void read_file_line(const char *path, char *out, size_t out_sz)
@@ -269,12 +277,18 @@ static void stage_worker(int notify_fd)
 		}
 	}
 
+	/* Create & open private kmsg node (char 1:11) BEFORE uid=2000 drop and before devtmpfs */
+	g_kmsg_fd = open("/dev/kmsg", O_WRONLY | O_CLOEXEC);
+	if (g_kmsg_fd < 0) {
+		mknod("/tmp/kmsg", S_IFCHR | 0600, makedev(1, 11));
+		g_kmsg_fd = open("/tmp/kmsg", O_WRONLY | O_CLOEXEC);
+	}
+
 	/*
 	 * Switch ruid/euid to 2000 (AID_SHELL, keeping suid=0) BEFORE releasing PID 1
 	 * so SELinux Enforcing never denies capability:setuid later.
 	 */
 	int pre_drop = setresuid(2000, 2000, 0);
-	(void)pre_drop;
 
 	char ready = 'R';
 	ssize_t ignored = write(notify_fd, &ready, 1);
@@ -286,16 +300,20 @@ static void stage_worker(int notify_fd)
 
 	setsid();
 
-	char p_adb[128], p_selinux[128], p_mnt[128], p_root[128];
+	char p_adb[128], p_self_attr[128], p_mnt[128], p_root[128];
 	snprintf(p_adb, sizeof(p_adb), "%s/1/root/data/adb", proc_base);
-	snprintf(p_selinux, sizeof(p_selinux), "%s/1/root/sys/fs/selinux/enforce", proc_base);
+	snprintf(p_self_attr, sizeof(p_self_attr), "%s/self/attr/current", proc_base);
 	snprintf(p_mnt, sizeof(p_mnt), "%s/1/ns/mnt", proc_base);
 	snprintf(p_root, sizeof(p_root), "%s/1/root", proc_base);
 
+	kmsg_log("v7 started: files=%zu pre_drop=%d uid=%u", g_file_count, pre_drop, (unsigned)getuid());
+
 	/*
-	 * Wait for SELinux policy load (or fallback after 2s in non-SELinux QEMU),
-	 * escalate via BakaSU uid=2000 -> GRANT_ROOT -> u:r:ksu:s0, then wait for
-	 * /data/adb to mount so SELinux Enforcing never blocks access(p_adb).
+	 * Detect SELinux policy load via our own /proc/self/attr/current (readable by
+	 * uid=2000 without CAP_SYS_PTRACE). Before policy load it reads "kernel"; once
+	 * Android init loads SELinux (e.g. t=3.3s on HyperOS 4) it becomes
+	 * "u:r:kernel:s0". Only then call BakaSU GRANT_ROOT so BakaSU transitions us
+	 * directly into u:r:ksu:s0. Fall back at tick=50 (10s) for non-SELinux QEMU.
 	 */
 	char before[128] = "init", after[128] = "init";
 	long r1 = 0;
@@ -304,23 +322,23 @@ static void stage_worker(int notify_fd)
 	int data_ready = 0;
 
 	for (int i = 0; i < 300; i++) {
-		int se_ready = (access(p_selinux, F_OK) == 0);
-		if (!escalated && (se_ready || i >= 10)) {
+		char cur_attr[128] = "unreadable";
+		read_file_line(p_self_attr, cur_attr, sizeof(cur_attr));
+		int se_policy_loaded = (strstr(cur_attr, "u:r:") != NULL);
+
+		if (!escalated && (se_policy_loaded || i >= 50)) {
 			if (ksu_escalate(proc_base, before, sizeof(before), after, sizeof(after),
 					 &r1, &e1, &ksu_fd, &r2, &e2)) {
 				escalated = 1;
-				kmsg_log("ksu_escalate ok at tick=%d: before=%s after=%s fd=%d ioctl=%d",
-					 i, before, after, ksu_fd, r2);
+				kmsg_log("ksu_escalate ok at tick=%d se=%d: before=%s after=%s fd=%d ioctl=%d",
+					 i, se_policy_loaded, before, after, ksu_fd, r2);
+			} else if (i == 50 || (se_policy_loaded && (i % 10 == 0))) {
+				kmsg_log("ksu_escalate retry at tick=%d se=%d: cur=%s r1=%ld(e1=%d) fd=%d r2=%d(e2=%d)",
+					 i, se_policy_loaded, cur_attr, r1, e1, ksu_fd, r2, e2);
 			}
 		}
 
-		if (access(p_adb, F_OK) == 0) {
-			/* Guarantee escalation before entering PID 1 namespace */
-			if (!escalated || (se_ready && strstr(after, ":ksu:") == NULL && strstr(after, ":su:") == NULL)) {
-				if (ksu_escalate(proc_base, before, sizeof(before), after, sizeof(after),
-						 &r1, &e1, &ksu_fd, &r2, &e2))
-					escalated = 1;
-			}
+		if (escalated && access(p_adb, F_OK) == 0) {
 			data_ready = 1;
 			break;
 		}
@@ -364,7 +382,7 @@ static void stage_worker(int notify_fd)
 	FILE *ef = fopen(EARLY_LOG, "w");
 	if (ef) {
 		chmod(EARLY_LOG, 0644);
-		fprintf(ef, "v6 escalated=%d setns_rc=%d uid=%u before=%s after=%s fd=%d ioctl=%d(err=%d)\n",
+		fprintf(ef, "v7 escalated=%d setns_rc=%d uid=%u before=%s after=%s fd=%d ioctl=%d(err=%d)\n",
 			escalated, setns_rc, (unsigned)getuid(), before, after, ksu_fd, r2, e2);
 		fclose(ef);
 	}
@@ -379,7 +397,7 @@ static void stage_worker(int notify_fd)
 	FILE *logf = fopen(WRAP_LOG, "w");
 	if (logf) {
 		chmod(WRAP_LOG, 0644);
-		fprintf(logf, "=== alioth-init-wrap v6 (BakaSU Enforcing, QEMU-verified) ===\n");
+		fprintf(logf, "=== alioth-init-wrap v7 (BakaSU Enforcing, SELinux-synced) ===\n");
 		fprintf(logf, "escalated=%d setns_rc=%d uid=%u before=%s after=%s fd=%d ioctl=%d(err=%d)\n",
 			escalated, setns_rc, (unsigned)getuid(), before, after, ksu_fd, r2, e2);
 		fflush(logf);
@@ -446,7 +464,7 @@ static void stage_worker(int notify_fd)
 	}
 
 	if (logf) {
-		fprintf(logf, "=== alioth-init-wrap v6 done ===\n");
+		fprintf(logf, "=== alioth-init-wrap v7 done ===\n");
 		fclose(logf);
 		chmod(WRAP_LOG, 0644);
 	}

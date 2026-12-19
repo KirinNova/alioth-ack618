@@ -42,6 +42,7 @@ python3 "$REPO_ROOT/scripts/patch-ufs-ioctl.py" "$SRC/drivers/ufs/core/ufshcd.c"
 echo "=== Patching SM8250 DRM/DPU/DSI/GPI/SimpleDRM/UBWC ==="
 python3 "$REPO_ROOT/scripts/gpi-sm8250-ee-offset.py" "$SRC/drivers/dma/qcom/gpi.c"
 python3 "$REPO_ROOT/scripts/patch-dsi-debug.py" "$SRC/drivers/gpu/drm/msm/dsi/dsi_host.c"
+python3 "$REPO_ROOT/scripts/patch-dsi-phy-7nm-digtop.py" "$SRC/drivers/gpu/drm/msm/dsi/phy/dsi_phy_7nm.c"
 # Disabled for alioth: panel-samsung-ams667xx01 uses different pixel clocks for 120Hz (322.4 MHz) vs 90Hz (299.8 MHz)
 # and has no umi_panel_seamless_set_vrefresh() hook; skipping DSI PHY/PLL teardown freezes the display on refresh switch.
 # python3 "$REPO_ROOT/scripts/patch-dsi-seamless.py" "$SRC/drivers/gpu/drm/msm/dsi/dsi_manager.c"
