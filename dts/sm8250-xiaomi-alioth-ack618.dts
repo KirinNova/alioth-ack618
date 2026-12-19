@@ -1266,24 +1266,30 @@
 
 	connector {
 		compatible = "usb-c-connector";
+		label = "USB-C";
 
 		power-role = "dual";
 		data-role = "dual";
 		try-power-role = "sink";
 		self-powered;
+		vbus-supply = <&pm8150b_vbus>;
 
-		op-sink-microwatt = <33000000>;
+		/*
+		 * 2.5W minimum operating power so 5V/0.5A-0.9A PC USB-C ports
+		 * never trigger PD CAPABILITY_MISMATCH / Hard Reset loops.
+		 * Omit PDO_FIXED_DUAL_ROLE and PDO_FIXED_DATA_SWAP on sink-pdos
+		 * so PC hosts/hubs do not initiate DR_SWAP/PR_SWAP and drop ADB.
+		 */
+		op-sink-microwatt = <2500000>;
 
-		source-pdos = <PDO_FIXED(5000, 3000,
+		source-pdos = <PDO_FIXED(5000, 1500,
 					  PDO_FIXED_DUAL_ROLE |
 					  PDO_FIXED_USB_COMM |
 					  PDO_FIXED_DATA_SWAP)>;
 
-		sink-pdos = <PDO_FIXED(5000, 3000,
-					   PDO_FIXED_DUAL_ROLE |
-					   PDO_FIXED_USB_COMM |
-					   PDO_FIXED_DATA_SWAP)
-					   PDO_VAR(5000, 9000, 3500)>;
+		sink-pdos = <PDO_FIXED(5000, 3000, PDO_FIXED_USB_COMM)
+			     PDO_FIXED(9000, 3000, 0)
+			     PDO_FIXED(12000, 2500, 0)>;
 
 		ports {
 			#address-cells = <1>;
@@ -1662,6 +1668,7 @@
 &usb_1_dwc3 {
 	dr_mode = "otg";
 	usb-role-switch;
+	role-switch-default-mode = "peripheral";
 	maximum-speed = "high-speed";
 	/* Remove USB3 phy */
 	phys = <&usb_1_hsphy>;

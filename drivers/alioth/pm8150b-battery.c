@@ -121,6 +121,8 @@ struct pm8150b_batt {
 	int fcc_ua;
 	int last_soc;
 	int last_chg_status;
+	int offline_debounce;
+	unsigned long last_icl_retry;
 	unsigned long last_batt_notify;
 };
 
@@ -379,30 +381,45 @@ static void pm8150b_configure_charger(struct pm8150b_batt *b)
 			b->voltage_max_uv = pd_uv ?: 9000000;
 			/* Disable HVDCP during USB PD while keeping BC1.2 detection */
 			opt1_val = SMB5_BC1P2_SRC_DETECT_BIT;
-		} else if (usb_type == POWER_SUPPLY_USB_TYPE_DCP ||
-			   usb_type == POWER_SUPPLY_USB_TYPE_CDP) {
+		} else if (usb_type == POWER_SUPPLY_USB_TYPE_DCP) {
+			/* Dedicated wall charger (D+/D- shorted, no USB data): HVDCP safe */
 			target_icl_ua = 3000000; /* 3.0A max (AICL auto-scales to adapter) */
-			target_fcc_ua = 3000000; /* 3.0A fast charge (safe for 4780mAh) */
+			target_fcc_ua = 3000000; /* 3.0A fast charge (safe for 4520mAh) */
 			b->voltage_max_uv = 9000000;
 			opt1_val = SMB5_HVDCP_EN_BIT |
 				   SMB5_HVDCP_AUTONOMOUS_MODE_EN_BIT |
 				   SMB5_BC1P2_SRC_DETECT_BIT;
-		} else if (pd_ua >= 1500000) {
+		} else if (usb_type == POWER_SUPPLY_USB_TYPE_CDP) {
+			/*
+			 * PC Charging Downstream Port (active USB data + ADB):
+			 * NEVER enable HVDCP (QC drives 0.6V/3.3V onto D+/D- and
+			 * immediately disconnects ADB) and stay within BC1.2 1.5A spec.
+			 */
+			target_icl_ua = 1500000;
+			target_fcc_ua = 1500000;
+			b->voltage_max_uv = 5000000;
+			opt1_val = SMB5_BC1P2_SRC_DETECT_BIT;
+		} else if (pd_ua >= 1500000 && usb_type != POWER_SUPPLY_USB_TYPE_SDP) {
 			/* Non-PD Type-C 1.5A / 3.0A wall adapter */
 			target_icl_ua = clamp(pd_ua, 1500000, 3000000);
 			target_fcc_ua = 3000000;
 			b->voltage_max_uv = 5000000;
 			opt1_val = SMB5_BC1P2_SRC_DETECT_BIT;
 		} else {
-			/* USB SDP (PC host): request 1.0A with AICL safe fallback */
-			target_icl_ua = 1000000;
-			target_fcc_ua = 1500000;
+			/*
+			 * USB SDP (standard PC host port): keep strict 500mA limit
+			 * and HVDCP disabled so PC USB port overcurrent / VBUS droop
+			 * never drops ADB.
+			 */
+			target_icl_ua = 500000;
+			target_fcc_ua = 500000;
 			b->voltage_max_uv = 5000000;
 			opt1_val = SMB5_BC1P2_SRC_DETECT_BIT;
 		}
 	}
 
 	regmap_update_bits(b->regmap, SMB5_USBIN_OPTIONS_1_CFG,
+			   SMB5_HVDCP_AUTH_ALG_EN_BIT |
 			   SMB5_HVDCP_EN_BIT |
 			   SMB5_HVDCP_AUTONOMOUS_MODE_EN_BIT |
 			   SMB5_BC1P2_SRC_DETECT_BIT,
@@ -413,10 +430,10 @@ static void pm8150b_configure_charger(struct pm8150b_batt *b)
 			   SMB5_USBIN_AICL_EN_BIT | SMB5_USBIN_AICL_RERUN_EN_BIT,
 			   SMB5_USBIN_AICL_EN_BIT | SMB5_USBIN_AICL_RERUN_EN_BIT);
 
-	/* Switch from USB51 (500mA) to High-Current mode and override APSD ICL */
+	/* Keep USB51 (500mA) mode for 500mA SDP PC ports; High-Current mode for >500mA */
 	regmap_update_bits(b->regmap, SMB5_USBIN_ICL_OPTIONS,
 			   SMB5_USB51_MODE_BIT | SMB5_USBIN_MODE_CHG_BIT,
-			   SMB5_USBIN_MODE_CHG_BIT);
+			   target_icl_ua > 500000 ? SMB5_USBIN_MODE_CHG_BIT : SMB5_USB51_MODE_BIT);
 	regmap_update_bits(b->regmap, SMB5_USBIN_LOAD_CFG,
 			   SMB5_ICL_OVERRIDE_AFTER_APSD_BIT,
 			   SMB5_ICL_OVERRIDE_AFTER_APSD_BIT);
@@ -609,9 +626,18 @@ static void pm8150b_update_usb_wakeup(struct pm8150b_batt *b,
 		bool pd_active = false;
 		int pd_uv = 0, pd_ua = 0;
 		unsigned int icl_sts = 0;
+		bool icl_needs_retry = false;
 
+		b->offline_debounce = 0;
 		pm8150b_query_tcpm(b, &pd_active, &pd_uv, &pd_ua);
 		regmap_read(b->regmap, SMB5_DCDC_ICL_STATUS, &icl_sts);
+
+		if (icl_sts == 0 &&
+		    pm8150b_batt_get_status(b) == POWER_SUPPLY_STATUS_CHARGING &&
+		    time_after_eq(jiffies, b->last_icl_retry + 10 * HZ)) {
+			icl_needs_retry = true;
+			b->last_icl_retry = jiffies;
+		}
 
 		if (!prev_online || path_changed ||
 		    (!wls_online &&
@@ -619,26 +645,30 @@ static void pm8150b_update_usb_wakeup(struct pm8150b_batt *b,
 		      pd_active != b->last_pd_active ||
 		      pd_uv != b->last_pd_uv ||
 		      pd_ua != b->last_pd_ua)) ||
-		    icl_sts == 0) {
+		    icl_needs_retry) {
 			pm8150b_configure_charger(b);
 			reconfigured = true;
 		}
 		b->last_online = true;
 	} else if (prev_online) {
-		b->last_online = false;
-		b->last_usb_type = POWER_SUPPLY_USB_TYPE_UNKNOWN;
-		b->last_pd_active = false;
-		b->last_pd_uv = 0;
-		b->last_pd_ua = 0;
-		b->icl_ua = 0;
-		b->fcc_ua = 0;
-		b->voltage_max_uv = 5000000;
+		/* Debounce transient VBUS dips (3s) so ADB wakelock never flaps */
+		if (++b->offline_debounce >= 3) {
+			b->last_online = false;
+			b->offline_debounce = 0;
+			b->last_usb_type = POWER_SUPPLY_USB_TYPE_UNKNOWN;
+			b->last_pd_active = false;
+			b->last_pd_uv = 0;
+			b->last_pd_ua = 0;
+			b->icl_ua = 0;
+			b->fcc_ua = 0;
+			b->voltage_max_uv = 5000000;
+		}
 	}
 
-	if (chg_online && !b->usb_awake) {
+	if (b->last_online && !b->usb_awake) {
 		pm_stay_awake(b->dev);
 		b->usb_awake = true;
-	} else if (!chg_online && b->usb_awake) {
+	} else if (!b->last_online && b->usb_awake) {
 		pm_relax(b->dev);
 		b->usb_awake = false;
 	}

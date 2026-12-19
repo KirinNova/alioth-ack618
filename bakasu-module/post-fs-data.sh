@@ -64,6 +64,11 @@ set_ro_prop ro.product.vendor.name alioth
 set_ro_prop ro.vendor.qspm.enable false
 set_ro_prop sys.use_memfd false
 set_ro_prop vendor.usb.use_ffs_mtp 1
+
+# Keep DWC3 USB controller & QCOM glue out of runtime suspend so ADB never drops on idle
+for udev in /sys/bus/platform/devices/a6f8800.usb /sys/bus/platform/devices/a600000.dwc3 /sys/bus/platform/devices/88e3000.phy; do
+    [ -w "$udev/power/control" ] && echo on > "$udev/power/control" 2>/dev/null || true
+done
 set_ro_prop wifi.direct.interface p2p-dev-wlan0
 set_ro_prop persist.vendor.radio.hw_mbn_update 0
 set_ro_prop persist.vendor.radio.sw_mbn_update 0

@@ -57,5 +57,10 @@ if command -v tinymix >/dev/null 2>&1; then
     tinymix 'RCV Analog PCM Volume' 12 2>>"$LOG" || true
 fi
 
+# Re-assert DWC3 runtime PM awake after boot_completed so ADB stays connected
+for udev in /sys/bus/platform/devices/a6f8800.usb /sys/bus/platform/devices/a600000.dwc3 /sys/bus/platform/devices/88e3000.phy; do
+    [ -w "$udev/power/control" ] && echo on > "$udev/power/control" 2>/dev/null || true
+done
+
 stop_proprietary_services
 echo "=== alioth_ack618 BakaSU service.sh done ===" >> "$LOG"

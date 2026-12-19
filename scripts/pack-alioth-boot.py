@@ -200,6 +200,7 @@ def inject_standalone_payload(ramdisk, payload_dir, init_wrap_path):
 DEFAULT_BOOT_CMDLINE = (
     "panic=0 "
     "initcall_blacklist=amba_stub_drv_init,regulator_init_complete,of_platform_sync_state_init "
+    "usbcore.autosuspend=-1 "
     "kernelsu.allow_shell=1"
 )
 

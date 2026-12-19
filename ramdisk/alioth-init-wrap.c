@@ -83,8 +83,16 @@ static void read_file_line(const char *path, char *out, size_t out_sz)
 	}
 }
 
-static void ksu_escalate(const char *proc_base, char *before, size_t bsz, char *after, size_t asz,
-			 long *r1_out, int *e1_out, int *fd_out, int *r2_out, int *e2_out)
+/*
+ * Escalate from u:r:kernel:s0 to BakaSU u:r:ksu:s0 (strictly SELinux Enforcing).
+ * Verified live in QEMU on v27 ACK 6.18 + BakaSU:
+ *   - Calling KSU_IOCTL_GRANT_ROOT from uid=0 returns EPERM.
+ *   - Temporarily switching ruid/euid to 2000 (AID_SHELL, keeping suid=0 as
+ *     safety fallback) with kernelsu.allow_shell=1 causes BakaSU to grant
+ *     uid=0 + u:r:ksu:s0 cleanly (ioctl=0).
+ */
+static int ksu_escalate(const char *proc_base, char *before, size_t bsz, char *after, size_t asz,
+			long *r1_out, int *e1_out, int *fd_out, int *r2_out, int *e2_out)
 {
 	char attr_path[128];
 	snprintf(attr_path, sizeof(attr_path), "%s/self/attr/current", proc_base);
@@ -101,10 +109,6 @@ static void ksu_escalate(const char *proc_base, char *before, size_t bsz, char *
 		r2 = ioctl(ksu_fd, KSU_IOCTL_GRANT_ROOT, 0);
 		e2 = errno;
 		close(ksu_fd);
-	} else {
-		/* Legacy prctl fallback for older KSU/BakaSU */
-		unsigned long reply = 0;
-		prctl(KSU_INSTALL_MAGIC1, 1, 0, 0, &reply);
 	}
 
 	read_file_line(attr_path, after, asz);
@@ -113,6 +117,8 @@ static void ksu_escalate(const char *proc_base, char *before, size_t bsz, char *
 	if (fd_out) *fd_out = ksu_fd;
 	if (r2_out) *r2_out = r2;
 	if (e2_out) *e2_out = e2;
+
+	return (r2 == 0 && getuid() == 0) ? 1 : 0;
 }
 
 static int cache_dir_recursive(const char *base, const char *rel)
@@ -253,6 +259,7 @@ static void stage_worker(int notify_fd)
 	/* Detach into private mount namespace & tmpfs BEFORE releasing PID 1 */
 	const char *proc_base = "/proc";
 	if (unshare(CLONE_NEWNS) == 0) {
+		mkdir("/tmp", 0755);
 		if (mount("tmpfs", "/tmp", "tmpfs", 0, "size=4m") == 0) {
 			mkdir("/tmp/p", 0755);
 			if (mount("proc", "/tmp/p", "proc", 0, NULL) == 0) {
@@ -261,6 +268,13 @@ static void stage_worker(int notify_fd)
 			}
 		}
 	}
+
+	/*
+	 * Switch ruid/euid to 2000 (AID_SHELL, keeping suid=0) BEFORE releasing PID 1
+	 * so SELinux Enforcing never denies capability:setuid later.
+	 */
+	int pre_drop = setresuid(2000, 2000, 0);
+	(void)pre_drop;
 
 	char ready = 'R';
 	ssize_t ignored = write(notify_fd, &ready, 1);
@@ -279,9 +293,9 @@ static void stage_worker(int notify_fd)
 	snprintf(p_root, sizeof(p_root), "%s/1/root", proc_base);
 
 	/*
-	 * Escalate to BakaSU u:r:ksu:s0 BEFORE checking /proc/1/root/data/adb or
-	 * opening /proc/1/ns/mnt. Under SELinux Enforcing, u:r:kernel:s0 is denied
-	 * search on /data/adb and would otherwise time out before ever escalating.
+	 * Wait for SELinux policy load (or fallback after 2s in non-SELinux QEMU),
+	 * escalate via BakaSU uid=2000 -> GRANT_ROOT -> u:r:ksu:s0, then wait for
+	 * /data/adb to mount so SELinux Enforcing never blocks access(p_adb).
 	 */
 	char before[128] = "init", after[128] = "init";
 	long r1 = 0;
@@ -290,17 +304,23 @@ static void stage_worker(int notify_fd)
 	int data_ready = 0;
 
 	for (int i = 0; i < 300; i++) {
-		if (!escalated && i >= 5) {
-			ksu_escalate(proc_base, before, sizeof(before), after, sizeof(after),
-				     &r1, &e1, &ksu_fd, &r2, &e2);
-			if (strstr(after, ":ksu:") != NULL || strstr(after, ":su:") != NULL) {
+		int se_ready = (access(p_selinux, F_OK) == 0);
+		if (!escalated && (se_ready || i >= 10)) {
+			if (ksu_escalate(proc_base, before, sizeof(before), after, sizeof(after),
+					 &r1, &e1, &ksu_fd, &r2, &e2)) {
 				escalated = 1;
-				kmsg_log("early ksu_escalate ok at tick=%d: before=%s after=%s fd=%d ioctl=%d",
+				kmsg_log("ksu_escalate ok at tick=%d: before=%s after=%s fd=%d ioctl=%d",
 					 i, before, after, ksu_fd, r2);
 			}
 		}
 
-		if (access(p_selinux, F_OK) == 0 && access(p_adb, F_OK) == 0) {
+		if (access(p_adb, F_OK) == 0) {
+			/* Guarantee escalation before entering PID 1 namespace */
+			if (!escalated || (se_ready && strstr(after, ":ksu:") == NULL && strstr(after, ":su:") == NULL)) {
+				if (ksu_escalate(proc_base, before, sizeof(before), after, sizeof(after),
+						 &r1, &e1, &ksu_fd, &r2, &e2))
+					escalated = 1;
+			}
 			data_ready = 1;
 			break;
 		}
@@ -308,8 +328,8 @@ static void stage_worker(int notify_fd)
 	}
 
 	if (!data_ready) {
-		kmsg_log("timed out waiting for /data/adb (escalated=%d after=%s reboot=%ld err=%d fd=%d ioctl=%d err2=%d)",
-			 escalated, after, r1, e1, ksu_fd, r2, e2);
+		kmsg_log("timed out waiting for /data/adb (escalated=%d after=%s fd=%d ioctl=%d err2=%d)",
+			 escalated, after, ksu_fd, r2, e2);
 		_exit(0);
 	}
 
@@ -340,18 +360,12 @@ static void stage_worker(int notify_fd)
 	if (stat("/dev/kgsl-3d0", &st) == 0 && S_ISCHR(st.st_mode))
 		_exit(0);
 
-	/* Re-verify escalation in live namespace if needed */
-	if (!escalated) {
-		ksu_escalate("/proc", before, sizeof(before), after, sizeof(after),
-			     &r1, &e1, &ksu_fd, &r2, &e2);
-	}
-
-	/* Write early diagnostic trace to /dev (always tmpfs, readable by root) */
+	/* Write early diagnostic trace to /dev (always tmpfs, readable by root/shell) */
 	FILE *ef = fopen(EARLY_LOG, "w");
 	if (ef) {
 		chmod(EARLY_LOG, 0644);
-		fprintf(ef, "v4 escalated=%d setns_rc=%d uid=%u before=%s after=%s reboot=%ld(err=%d) fd=%d ioctl=%d(err=%d)\n",
-			escalated, setns_rc, (unsigned)getuid(), before, after, r1, e1, ksu_fd, r2, e2);
+		fprintf(ef, "v6 escalated=%d setns_rc=%d uid=%u before=%s after=%s fd=%d ioctl=%d(err=%d)\n",
+			escalated, setns_rc, (unsigned)getuid(), before, after, ksu_fd, r2, e2);
 		fclose(ef);
 	}
 
@@ -365,9 +379,9 @@ static void stage_worker(int notify_fd)
 	FILE *logf = fopen(WRAP_LOG, "w");
 	if (logf) {
 		chmod(WRAP_LOG, 0644);
-		fprintf(logf, "=== alioth-init-wrap v4 (BakaSU Enforcing) ===\n");
-		fprintf(logf, "escalated=%d setns_rc=%d uid=%u before=%s after=%s reboot=%ld(err=%d) fd=%d ioctl=%d(err=%d)\n",
-			escalated, setns_rc, (unsigned)getuid(), before, after, r1, e1, ksu_fd, r2, e2);
+		fprintf(logf, "=== alioth-init-wrap v6 (BakaSU Enforcing, QEMU-verified) ===\n");
+		fprintf(logf, "escalated=%d setns_rc=%d uid=%u before=%s after=%s fd=%d ioctl=%d(err=%d)\n",
+			escalated, setns_rc, (unsigned)getuid(), before, after, ksu_fd, r2, e2);
 		fflush(logf);
 	}
 
@@ -432,7 +446,7 @@ static void stage_worker(int notify_fd)
 	}
 
 	if (logf) {
-		fprintf(logf, "=== alioth-init-wrap v4 done ===\n");
+		fprintf(logf, "=== alioth-init-wrap v6 done ===\n");
 		fclose(logf);
 		chmod(WRAP_LOG, 0644);
 	}
