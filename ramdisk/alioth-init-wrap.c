@@ -1,20 +1,3 @@
-/*
- * alioth-init-wrap.c — Zero-module standalone boot.img payload stager for
- * Redmi K40 (alioth / SM8250-AC) ACK 6.18 + HyperOS 4 (SELinux Enforcing).
- *
- * Flow:
- *   1. Runs as PID 1 from boot v3 ramdisk (stock /init is renamed to /init.stock).
- *   2. Forks a short-lived background child that caches /alioth_payload into RAM
- *      and signals PID 1 over a pipe (~10-30 ms).
- *   3. PID 1 immediately execv("/init.stock", argv) untouched (zero hang risk).
- *   4. The child detaches into a private mount namespace with its own procfs,
- *      waits until Android SwitchRoot() + /data mount completes, switches into
- *      PID 1's live Android mount namespace & root, stages the cached payload
- *      into /data/adb/modules/alioth_ack618/, and applies SELinux Enforcing
- *      rules + post-fs-data.sh if BakaSU has not already run them on this boot.
- *
- * Strictly SELinux Enforcing (never disables SELinux). 100% Magisk-free.
- */
 #define _GNU_SOURCE
 #include <dirent.h>
 #include <errno.h>
@@ -26,16 +9,25 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/ioctl.h>
 #include <sys/mount.h>
 #include <sys/prctl.h>
 #include <sys/stat.h>
+#include <sys/syscall.h>
 #include <sys/types.h>
 #include <sys/wait.h>
 #include <unistd.h>
 
 #define PAYLOAD_ROOT "/alioth_payload"
 #define TARGET_ROOT  "/data/adb/modules/alioth_ack618"
+#define STAGE_FLAG   "/dev/.alioth_618_staged"
+#define EARLY_LOG    "/dev/.alioth_wrap_early.log"
+#define WRAP_LOG     "/data/local/tmp/alioth_wrap.log"
 #define MAX_FILES    256
+
+#define KSU_INSTALL_MAGIC1 0xDEADBEEFu
+#define KSU_INSTALL_MAGIC2 0xCAFEBABEu
+#define KSU_IOCTL_GRANT_ROOT _IO('K', 1)
 
 struct cached_file {
 	char *rel_path;
@@ -68,14 +60,66 @@ static void kmsg_log(const char *fmt, ...)
 	close(fd);
 }
 
+static void read_file_line(const char *path, char *out, size_t out_sz)
+{
+	if (!out || out_sz == 0)
+		return;
+	snprintf(out, out_sz, "unreadable");
+	int fd = open(path, O_RDONLY | O_CLOEXEC);
+	if (fd < 0)
+		return;
+	ssize_t n = read(fd, out, out_sz - 1);
+	close(fd);
+	if (n <= 0) {
+		snprintf(out, out_sz, "empty");
+		return;
+	}
+	out[n] = '\0';
+	for (ssize_t i = 0; i < n; i++) {
+		if (out[i] == '\n' || out[i] == '\r') {
+			out[i] = '\0';
+			break;
+		}
+	}
+}
+
+static void ksu_escalate(const char *proc_base, char *before, size_t bsz, char *after, size_t asz,
+			 long *r1_out, int *e1_out, int *fd_out, int *r2_out, int *e2_out)
+{
+	char attr_path[128];
+	snprintf(attr_path, sizeof(attr_path), "%s/self/attr/current", proc_base);
+	read_file_line(attr_path, before, bsz);
+
+	int ksu_fd = -1;
+	errno = 0;
+	long r1 = syscall(SYS_reboot, KSU_INSTALL_MAGIC1, KSU_INSTALL_MAGIC2, 0, &ksu_fd);
+	int e1 = errno;
+	int r2 = -1, e2 = 0;
+
+	if (ksu_fd >= 0) {
+		errno = 0;
+		r2 = ioctl(ksu_fd, KSU_IOCTL_GRANT_ROOT, 0);
+		e2 = errno;
+		close(ksu_fd);
+	} else {
+		/* Legacy prctl fallback for older KSU/BakaSU */
+		unsigned long reply = 0;
+		prctl(KSU_INSTALL_MAGIC1, 1, 0, 0, &reply);
+	}
+
+	read_file_line(attr_path, after, asz);
+	if (r1_out) *r1_out = r1;
+	if (e1_out) *e1_out = e1;
+	if (fd_out) *fd_out = ksu_fd;
+	if (r2_out) *r2_out = r2;
+	if (e2_out) *e2_out = e2;
+}
+
 static int cache_dir_recursive(const char *base, const char *rel)
 {
 	char full[1024];
-	int n;
-	if (rel[0])
-		n = snprintf(full, sizeof(full), "%s/%s", base, rel);
-	else
-		n = snprintf(full, sizeof(full), "%s", base);
+	int n = rel[0] ? snprintf(full, sizeof(full), "%s/%s", base, rel)
+	               : snprintf(full, sizeof(full), "%s", base);
 	if (n < 0 || (size_t)n >= sizeof(full))
 		return -1;
 
@@ -89,10 +133,8 @@ static int cache_dir_recursive(const char *base, const char *rel)
 			continue;
 
 		char child_rel[512];
-		if (rel[0])
-			n = snprintf(child_rel, sizeof(child_rel), "%s/%s", rel, de->d_name);
-		else
-			n = snprintf(child_rel, sizeof(child_rel), "%s", de->d_name);
+		n = rel[0] ? snprintf(child_rel, sizeof(child_rel), "%s/%s", rel, de->d_name)
+		           : snprintf(child_rel, sizeof(child_rel), "%s", de->d_name);
 		if (n < 0 || (size_t)n >= sizeof(child_rel))
 			continue;
 
@@ -169,11 +211,9 @@ static int write_all_file(const char *dst, const uint8_t *data, size_t size, mod
 		*slash = '\0';
 		mkdir_p(parent, 0755);
 	}
-
 	int fd = open(dst, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, mode);
 	if (fd < 0)
 		return -1;
-
 	size_t off = 0;
 	while (off < size) {
 		ssize_t w = write(fd, data + off, size - off);
@@ -188,7 +228,7 @@ static int write_all_file(const char *dst, const uint8_t *data, size_t size, mod
 	return 0;
 }
 
-static void run_cmd(char *const argv[])
+static int run_cmd(char *const argv[])
 {
 	pid_t p = fork();
 	if (p == 0) {
@@ -196,8 +236,13 @@ static void run_cmd(char *const argv[])
 		_exit(127);
 	} else if (p > 0) {
 		int status = 0;
-		waitpid(p, &status, 0);
+		if (waitpid(p, &status, 0) < 0)
+			return -1;
+		if (WIFEXITED(status))
+			return WEXITSTATUS(status);
+		return -2;
 	}
+	return -1;
 }
 
 static void stage_worker(int notify_fd)
@@ -205,7 +250,18 @@ static void stage_worker(int notify_fd)
 	prctl(PR_SET_NAME, "alioth_stage", 0, 0, 0);
 	cache_dir_recursive(PAYLOAD_ROOT, "");
 
-	/* Immediately release PID 1 to exec /init.stock */
+	/* Detach into private mount namespace & tmpfs BEFORE releasing PID 1 */
+	const char *proc_base = "/proc";
+	if (unshare(CLONE_NEWNS) == 0) {
+		if (mount("tmpfs", "/tmp", "tmpfs", 0, "size=4m") == 0) {
+			mkdir("/tmp/p", 0755);
+			if (mount("proc", "/tmp/p", "proc", 0, NULL) == 0) {
+				proc_base = "/tmp/p";
+				chdir("/tmp");
+			}
+		}
+	}
+
 	char ready = 'R';
 	ssize_t ignored = write(notify_fd, &ready, 1);
 	(void)ignored;
@@ -216,52 +272,67 @@ static void stage_worker(int notify_fd)
 
 	setsid();
 
-	/*
-	 * Detach into a private mount namespace and mount our own procfs so we
-	 * can reliably inspect PID 1's root and mount namespace even after
-	 * Android first-stage init runs SwitchRoot() and moves /proc.
-	 */
-	const char *proc_base = "/proc";
-	if (unshare(CLONE_NEWNS) == 0) {
-		mkdir("/.alioth_proc", 0755);
-		if (mount("proc", "/.alioth_proc", "proc", 0, NULL) == 0)
-			proc_base = "/.alioth_proc";
-	}
-
-	char p_adb[128], p_tmp[128], p_mnt[128], p_root[128];
+	char p_adb[128], p_selinux[128], p_mnt[128], p_root[128];
 	snprintf(p_adb, sizeof(p_adb), "%s/1/root/data/adb", proc_base);
-	snprintf(p_tmp, sizeof(p_tmp), "%s/1/root/data/local/tmp", proc_base);
+	snprintf(p_selinux, sizeof(p_selinux), "%s/1/root/sys/fs/selinux/enforce", proc_base);
 	snprintf(p_mnt, sizeof(p_mnt), "%s/1/ns/mnt", proc_base);
 	snprintf(p_root, sizeof(p_root), "%s/1/root", proc_base);
 
-	/* Wait up to 45s for Android to switch_root and mount /data */
+	/*
+	 * Escalate to BakaSU u:r:ksu:s0 BEFORE checking /proc/1/root/data/adb or
+	 * opening /proc/1/ns/mnt. Under SELinux Enforcing, u:r:kernel:s0 is denied
+	 * search on /data/adb and would otherwise time out before ever escalating.
+	 */
+	char before[128] = "init", after[128] = "init";
+	long r1 = 0;
+	int e1 = 0, ksu_fd = -1, r2 = -1, e2 = 0;
+	int escalated = 0;
 	int data_ready = 0;
-	for (int i = 0; i < 450; i++) {
-		if (access(p_adb, F_OK) == 0 || access(p_tmp, F_OK) == 0) {
+
+	for (int i = 0; i < 300; i++) {
+		if (!escalated && i >= 5) {
+			ksu_escalate(proc_base, before, sizeof(before), after, sizeof(after),
+				     &r1, &e1, &ksu_fd, &r2, &e2);
+			if (strstr(after, ":ksu:") != NULL || strstr(after, ":su:") != NULL) {
+				escalated = 1;
+				kmsg_log("early ksu_escalate ok at tick=%d: before=%s after=%s fd=%d ioctl=%d",
+					 i, before, after, ksu_fd, r2);
+			}
+		}
+
+		if (access(p_selinux, F_OK) == 0 && access(p_adb, F_OK) == 0) {
 			data_ready = 1;
 			break;
 		}
-		usleep(100000);
+		usleep(200000);
 	}
-	if (!data_ready)
+
+	if (!data_ready) {
+		kmsg_log("timed out waiting for /data/adb (escalated=%d after=%s reboot=%ld err=%d fd=%d ioctl=%d err2=%d)",
+			 escalated, after, r1, e1, ksu_fd, r2, e2);
 		_exit(0);
+	}
 
 	/* Enter PID 1's live Android mount namespace & root */
 	int root_fd = open(p_root, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
 	int mnt_fd = open(p_mnt, O_RDONLY | O_CLOEXEC);
+	int setns_rc = -1;
 	if (mnt_fd >= 0) {
-		setns(mnt_fd, CLONE_NEWNS);
+		setns_rc = setns(mnt_fd, CLONE_NEWNS);
 		close(mnt_fd);
 	}
 	if (root_fd >= 0) {
 		if (fchdir(root_fd) != 0 || chroot(".") != 0 || chdir("/") != 0) {
+			kmsg_log("chroot via root_fd failed errno=%d", errno);
 			close(root_fd);
 			_exit(0);
 		}
 		close(root_fd);
 	} else {
-		if (chdir("/proc/1/root") != 0 || chroot(".") != 0 || chdir("/") != 0)
+		if (chdir("/proc/1/root") != 0 || chroot(".") != 0 || chdir("/") != 0) {
+			kmsg_log("chroot fallback failed errno=%d", errno);
 			_exit(0);
+		}
 	}
 
 	/* Stock KGSL kernel safety guard */
@@ -269,71 +340,136 @@ static void stage_worker(int notify_fd)
 	if (stat("/dev/kgsl-3d0", &st) == 0 && S_ISCHR(st.st_mode))
 		_exit(0);
 
-	mkdir_p(TARGET_ROOT, 0755);
+	/* Re-verify escalation in live namespace if needed */
+	if (!escalated) {
+		ksu_escalate("/proc", before, sizeof(before), after, sizeof(after),
+			     &r1, &e1, &ksu_fd, &r2, &e2);
+	}
 
+	/* Write early diagnostic trace to /dev (always tmpfs, readable by root) */
+	FILE *ef = fopen(EARLY_LOG, "w");
+	if (ef) {
+		chmod(EARLY_LOG, 0644);
+		fprintf(ef, "v4 escalated=%d setns_rc=%d uid=%u before=%s after=%s reboot=%ld(err=%d) fd=%d ioctl=%d(err=%d)\n",
+			escalated, setns_rc, (unsigned)getuid(), before, after, r1, e1, ksu_fd, r2, e2);
+		fclose(ef);
+	}
+
+	/* Ephemeral per-boot guard */
+	if (access(STAGE_FLAG, F_OK) == 0)
+		_exit(0);
+	int ffd = open(STAGE_FLAG, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0600);
+	if (ffd >= 0)
+		close(ffd);
+
+	FILE *logf = fopen(WRAP_LOG, "w");
+	if (logf) {
+		chmod(WRAP_LOG, 0644);
+		fprintf(logf, "=== alioth-init-wrap v4 (BakaSU Enforcing) ===\n");
+		fprintf(logf, "escalated=%d setns_rc=%d uid=%u before=%s after=%s reboot=%ld(err=%d) fd=%d ioctl=%d(err=%d)\n",
+			escalated, setns_rc, (unsigned)getuid(), before, after, r1, e1, ksu_fd, r2, e2);
+		fflush(logf);
+	}
+
+	mkdir_p(TARGET_ROOT, 0755);
 	size_t written = 0;
+	int first_err = 0;
 	for (size_t i = 0; i < g_file_count; i++) {
 		char dst[1024];
 		int n = snprintf(dst, sizeof(dst), "%s/%s", TARGET_ROOT, g_files[i].rel_path);
-		if (n > 0 && (size_t)n < sizeof(dst) &&
-		    write_all_file(dst, g_files[i].data, g_files[i].size, g_files[i].mode) == 0)
-			written++;
-	}
-
-	kmsg_log("staged %zu/%zu standalone payload files into %s", written, g_file_count, TARGET_ROOT);
-
-	/* Apply SELinux Enforcing rules & post-fs-data.sh if BakaSU hasn't run them yet */
-	if (access("/data/local/tmp/alioth_bakasu_module.log", F_OK) != 0) {
-		if (access("/data/adb/ksu/bin/ksud", X_OK) == 0 &&
-		    access(TARGET_ROOT "/sepolicy.rule", R_OK) == 0) {
-			char *se_argv[] = {
-				"/data/adb/ksu/bin/ksud", "sepolicy", "--live",
-				TARGET_ROOT "/sepolicy.rule", NULL
-			};
-			run_cmd(se_argv);
-		}
-		if (access(TARGET_ROOT "/post-fs-data.sh", R_OK) == 0) {
-			char *sh_argv[] = {
-				"/system/bin/sh", TARGET_ROOT "/post-fs-data.sh", NULL
-			};
-			run_cmd(sh_argv);
-		}
-	}
-
-	_exit(0);
-}
-
-int main(int argc, char *argv[])
-{
-	(void)argc;
-
-	if (access(PAYLOAD_ROOT, R_OK | X_OK) == 0 && access("/init.stock", X_OK) == 0) {
-		int pfd[2];
-		if (pipe2(pfd, O_CLOEXEC) == 0) {
-			pid_t child = fork();
-			if (child == 0) {
-				close(pfd[0]);
-				stage_worker(pfd[1]);
-			} else if (child > 0) {
-				close(pfd[1]);
-				struct pollfd pf = { .fd = pfd[0], .events = POLLIN };
-				if (poll(&pf, 1, 3000) > 0) {
-					char c;
-					ssize_t ignored = read(pfd[0], &c, 1);
-					(void)ignored;
-				}
-				close(pfd[0]);
-			} else {
-				close(pfd[0]);
-				close(pfd[1]);
+		if (n > 0 && (size_t)n < sizeof(dst)) {
+			if (write_all_file(dst, g_files[i].data, g_files[i].size, g_files[i].mode) == 0) {
+				written++;
+			} else if (first_err == 0) {
+				first_err = errno;
 			}
 		}
 	}
-
-	if (access("/init.stock", X_OK) == 0) {
-		execv("/init.stock", argv);
+	kmsg_log("staged %zu/%zu files into %s (first_err=%d)", written, g_file_count, TARGET_ROOT, first_err);
+	if (logf) {
+		fprintf(logf, "staged %zu/%zu files into %s (first_err=%d)\n",
+			written, g_file_count, TARGET_ROOT, first_err);
+		fflush(logf);
 	}
-	argv[0] = "/system/bin/init";
-	execv("/system/bin/init", argv);
-	return 1;
+
+	/* Apply SELinux Enforcing rules via ksud sepolicy apply */
+	const char *ksud_path = NULL;
+	if (access("/data/adb/ksud", X_OK) == 0)
+		ksud_path = "/data/adb/ksud";
+	else if (access("/data/adb/ksu/bin/ksud", X_OK) == 0)
+		ksud_path = "/data/adb/ksu/bin/ksud";
+
+	if (ksud_path && access(TARGET_ROOT "/sepolicy.rule", R_OK) == 0) {
+		char *se_argv[] = {
+			(char *)ksud_path, "sepolicy", "apply",
+			TARGET_ROOT "/sepolicy.rule", NULL
+		};
+		int rc = run_cmd(se_argv);
+		kmsg_log("ksud sepolicy apply (%s) rc=%d", ksud_path, rc);
+		if (logf) {
+			fprintf(logf, "ksud sepolicy apply (%s) rc=%d\n", ksud_path, rc);
+			fflush(logf);
+		}
+	} else {
+		kmsg_log("ksud not found or sepolicy.rule missing");
+		if (logf) {
+			fprintf(logf, "ksud not found or sepolicy.rule missing\n");
+			fflush(logf);
+		}
+	}
+
+	/* Run post-fs-data.sh to bind HWC3-DRM, Turnip, /dev/dri & restart composer */
+	if (access(TARGET_ROOT "/post-fs-data.sh", R_OK) == 0) {
+		char *sh_argv[] = {
+			"/system/bin/sh", TARGET_ROOT "/post-fs-data.sh", NULL
+		};
+		int rc = run_cmd(sh_argv);
+		kmsg_log("post-fs-data.sh rc=%d", rc);
+		if (logf) {
+			fprintf(logf, "post-fs-data.sh rc=%d\n", rc);
+			fflush(logf);
+		}
+	}
+
+	if (logf) {
+		fprintf(logf, "=== alioth-init-wrap v4 done ===\n");
+		fclose(logf);
+		chmod(WRAP_LOG, 0644);
+	}
+	_exit(0);
+}
+
+int main(int argc, char **argv)
+{
+	int pipefd[2];
+	if (pipe(pipefd) == 0) {
+		pid_t pid = fork();
+		if (pid == 0) {
+			close(pipefd[0]);
+			stage_worker(pipefd[1]);
+			_exit(0);
+		} else if (pid > 0) {
+			close(pipefd[1]);
+			struct pollfd pfd = { .fd = pipefd[0], .events = POLLIN };
+			if (poll(&pfd, 1, 5000) > 0) {
+				char b = 0;
+				ssize_t ignored = read(pipefd[0], &b, 1);
+				(void)ignored;
+			}
+			close(pipefd[0]);
+		} else {
+			close(pipefd[0]);
+			close(pipefd[1]);
+		}
+	}
+
+	char **new_argv = calloc((size_t)argc + 1, sizeof(char *));
+	if (new_argv) {
+		new_argv[0] = "/init";
+		for (int i = 1; i < argc; i++)
+			new_argv[i] = argv[i];
+		execv("/init.stock", new_argv);
+	}
+	execv("/init.stock", argv);
+	_exit(127);
 }

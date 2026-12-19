@@ -4,7 +4,13 @@
 
 MODDIR=${0%/*}
 LOG=/data/local/tmp/alioth_bakasu_module.log
+
+# Atomic single-run lock per boot (prevents race between alioth-init-wrap and ksud)
+mkdir /dev/.alioth_pfd_lock 2>/dev/null || exit 0
+
 echo "=== alioth_ack618 BakaSU post-fs-data on $(uname -r) ===" > "$LOG"
+chmod 0644 "$LOG" 2>/dev/null || true
+echo "ctx=$(cat /proc/self/attr/current 2>/dev/null) uid=$(id -u 2>/dev/null)" >> "$LOG"
 
 # Guard: only activate on mainline MSM DRM kernels (no /dev/kgsl-3d0)
 if [ -c /dev/kgsl-3d0 ]; then
@@ -255,35 +261,47 @@ for rf in regulatory.db regulatory.db.p7s; do
 done
 [ -f /data/vendor/firmware/update/regulatory.db ] && iw reg reload 2>>"$LOG" || true
 
-# 7. Boot ADSP/SLPI/CDSP remoteprocs & expose FastRPC symlinks
-for rp in /sys/class/remoteproc/remoteproc*; do
-    if [ -w "$rp/state" ] && [ "$(cat "$rp/state" 2>/dev/null)" = "offline" ]; then
-        echo start > "$rp/state" 2>>"$LOG" &
-    fi
-done
-sleep 1
-for pair in "adsprpc-smd:sdsprpc-smd" "fastrpc-cdsp:cdsprpc-smd"; do
-    src="/dev/${pair%%:*}"
-    dst="/dev/${pair##*:}"
-    if [ -c "$src" ]; then
-        ln -sf "$src" "$dst"
-        chmod 0666 "$src" "$dst" 2>/dev/null || true
-    fi
-done
-
-# 8. Bind ath11k Wi-Fi & SDX55M 5G MHI if firmware staged after initial probe
-if [ -f /data/vendor/firmware/update/ath11k/QCA6390/hw2.0/amss.bin ] && [ ! -e /sys/class/net/wlan0 ]; then
-    echo 0000:01:00.0 > /sys/bus/pci/drivers/ath11k_pci/bind 2>/dev/null || true
-fi
-if [ -f /data/vendor/firmware/update/qcom/sdx55m/sbl1.mbn ] && [ -e /sys/bus/pci/devices/0002:01:00.0 ]; then
-    for f in l0s_aspm l1_aspm l1_1_aspm l1_2_aspm l1_1_pcipm l1_2_pcipm; do
-        echo 0 > "/sys/bus/pci/devices/0002:01:00.0/link/$f" 2>/dev/null || true
-    done
-    echo on > /sys/bus/pci/devices/0002:01:00.0/power/control 2>/dev/null || true
-    echo on > /sys/bus/pci/devices/0002:00:00.0/power/control 2>/dev/null || true
-    echo 0002:01:00.0 > /sys/bus/pci/drivers/mhi-pci-generic/unbind 2>/dev/null || true
+# 7. Restart composer & SurfaceFlinger if they started before mount --bind completed
+if pidof vendor.qti.hardware.display.composer-service >/dev/null 2>&1 || pidof surfaceflinger >/dev/null 2>&1; then
+    echo "Restarting composer & surfaceflinger to pick up bound HWC3-DRM..." >> "$LOG"
+    killall -9 vendor.qti.hardware.display.composer-service 2>/dev/null || true
+    setprop ctl.restart vendor.qti.hardware.display.composer-service 2>/dev/null || true
     sleep 1
-    echo 0002:01:00.0 > /sys/bus/pci/drivers/mhi-pci-generic/bind 2>/dev/null || true
+    setprop ctl.restart surfaceflinger 2>/dev/null || true
+fi
+
+# 8. Optional DSP remoteproc & SDX55M 5G PCIe MHI bring-up (opt-in only: unconditional
+#    early-boot remoteproc start / PCIe unbind causes USB drop & hard-reset on K40)
+if [ -f /data/local/tmp/alioth_enable_modem ]; then
+    for rp in /sys/class/remoteproc/remoteproc*; do
+        if [ -w "$rp/state" ] && [ "$(cat "$rp/state" 2>/dev/null)" = "offline" ]; then
+            echo start > "$rp/state" 2>>"$LOG" &
+        fi
+    done
+    sleep 1
+    for pair in "adsprpc-smd:sdsprpc-smd" "fastrpc-cdsp:cdsprpc-smd"; do
+        src="/dev/${pair%%:*}"
+        dst="/dev/${pair##*:}"
+        if [ -c "$src" ]; then
+            ln -sf "$src" "$dst"
+            chmod 0666 "$src" "$dst" 2>/dev/null || true
+        fi
+    done
+    if [ -f /data/vendor/firmware/update/ath11k/QCA6390/hw2.0/amss.bin ] && [ ! -e /sys/class/net/wlan0 ]; then
+        echo 0000:01:00.0 > /sys/bus/pci/drivers/ath11k_pci/bind 2>/dev/null || true
+    fi
+    if [ -f /data/vendor/firmware/update/qcom/sdx55m/sbl1.mbn ] && [ -e /sys/bus/pci/devices/0002:01:00.0 ]; then
+        for f in l0s_aspm l1_aspm l1_1_aspm l1_2_aspm l1_1_pcipm l1_2_pcipm; do
+            echo 0 > "/sys/bus/pci/devices/0002:01:00.0/link/$f" 2>/dev/null || true
+        done
+        echo on > /sys/bus/pci/devices/0002:01:00.0/power/control 2>/dev/null || true
+        echo on > /sys/bus/pci/devices/0002:00:00.0/power/control 2>/dev/null || true
+        echo 0002:01:00.0 > /sys/bus/pci/drivers/mhi-pci-generic/unbind 2>/dev/null || true
+        sleep 1
+        echo 0002:01:00.0 > /sys/bus/pci/drivers/mhi-pci-generic/bind 2>/dev/null || true
+    fi
 fi
 
 echo "=== alioth_ack618 BakaSU post-fs-data done ===" >> "$LOG"
+chmod 0644 "$LOG" 2>/dev/null || true
+sync

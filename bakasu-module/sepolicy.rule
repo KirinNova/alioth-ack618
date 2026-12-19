@@ -39,3 +39,9 @@ allow appdomain device dir { search getattr }
 allow appdomain graphics_device dir { search getattr }
 allow appdomain gpu_device chr_file { open read write ioctl map getattr }
 allow appdomain same_process_hal_file file { open read getattr map execute }
+
+# 3. MediaSWCodec read/search on /dev/dri (eliminates Enforcing AVC log spam)
+allow mediaswcodec device dir { search getattr open read }
+allow mediaswcodec graphics_device dir { search getattr open read }
+allow mediaswcodec gpu_device chr_file { open read write ioctl map getattr }
+allow mediaswcodec vendor_sysfs_kgsl file { open read getattr }

@@ -197,8 +197,20 @@ def inject_standalone_payload(ramdisk, payload_dir, init_wrap_path):
     return gzip.compress(bytes(buf), mtime=0, compresslevel=6) if was_gzip else bytes(buf)
 
 
-def write_boot_v3(base, kernel, ramdisk, out_path):
+DEFAULT_BOOT_CMDLINE = (
+    "panic=0 "
+    "initcall_blacklist=amba_stub_drv_init,regulator_init_complete,of_platform_sync_state_init "
+    "kernelsu.allow_shell=1"
+)
+
+
+def write_boot_v3(base, kernel, ramdisk, out_path, boot_cmdline=None):
     header = bytearray(base["header"])
+    if boot_cmdline is not None:
+        cb = boot_cmdline.encode("ascii")
+        if len(cb) >= 1536:
+            raise SystemExit("boot v3 cmdline too long")
+        header[44:44 + 1536] = cb + b"\0" * (1536 - len(cb))
     struct.pack_into("<I", header, 8, len(kernel))
     struct.pack_into("<I", header, 12, len(ramdisk))
     out = bytes(header[:PAGE])
@@ -265,6 +277,8 @@ def main():
                     help="directory (e.g. bakasu-module) to embed directly into boot.img ramdisk (zero-module mode)")
     ap.add_argument("--init-wrap", default=str(repo_root / "ramdisk/alioth-init-wrap"),
                     help="static ARM64 alioth-init-wrap binary for --standalone-payload")
+    ap.add_argument("--boot-cmdline", default=DEFAULT_BOOT_CMDLINE,
+                    help="override boot v3 header cmdline (default preserves simpledrm + enables BakaSU shell)")
     ap.add_argument("--cmdline", help="override vendor_boot cmdline")
     ap.add_argument("--out-boot", "-o", default="boot-alioth-ack618.img")
     ap.add_argument("--out-vendor-boot", default="vendor_boot-alioth-ack618.img")
@@ -280,7 +294,7 @@ def main():
     ramdisk = base["ramdisk"]
     if args.standalone_payload:
         ramdisk = inject_standalone_payload(ramdisk, args.standalone_payload, args.init_wrap)
-    write_boot_v3(base, kernel, ramdisk, args.out_boot)
+    write_boot_v3(base, kernel, ramdisk, args.out_boot, args.boot_cmdline)
 
     if args.base_vendor_boot:
         if not args.dtb:
