@@ -148,7 +148,7 @@ def patch_dpu_kms_alioth(src: Path) -> None:
             '\t\tdrm_object_attach_property(&conn->base, sv_bl_scale, 65535);\n'
             '\t\tret = psyche_attach_caps(dev, &conn->base, mode_prop,\n'
             '\t\t\t\t\t "mode_name=1080x2400\\n"\n'
-            '\t\t\t\t\t "bit_clk_rate=1030000000\\n"\n'
+            '\t\t\t\t\t "bit_clk_rate=1100000000\\n"\n'
             '\t\t\t\t\t "topology=sde_singlepipe\\n"\n'
             '\t\t\t\t\t "partial_update_num_roi=0\\n");\n'
             '\t\tif (ret)\n'
@@ -209,8 +209,24 @@ def patch_dpu_kms_alioth(src: Path) -> None:
             sys.exit(f"ERROR: CRTC capabilities blob anchor not found in {p}")
         s = s.replace(old_buf, new_buf, 1).replace(old_scn, new_scn, 1)
 
+    # 4. Stop ABL INTF_1 autorefresh unconditionally for xiaomi,alioth before
+    #    _dpu_kms_mmu_init() attaches the SMMU (matches lmi psyche-lmi.patch).
+    #    Without this, ABL autorefresh fires every ~24 ms, causing SMMU faults,
+    #    MDP underflows, dsi_err_worker -> dsi_sw_reset(), and cmd DMA timeout (-110).
+    old_ar = (
+        '\tif (psyche_early_autorefresh_off && (of_machine_is_compatible("xiaomi,psyche") || of_machine_is_compatible("xiaomi,alioth"))) {\n'
+    )
+    new_ar = (
+        '\tif (of_machine_is_compatible("xiaomi,alioth") ||\n'
+        '\t    (psyche_early_autorefresh_off && of_machine_is_compatible("xiaomi,psyche"))) {\n'
+    )
+    if 'if (of_machine_is_compatible("xiaomi,alioth") ||' not in s:
+        if old_ar not in s:
+            sys.exit(f"ERROR: psyche_early_autorefresh_off anchor not found in {p}")
+        s = s.replace(old_ar, new_ar, 1)
+
     p.write_text(s, encoding="utf-8")
-    print(f"Patched {p} with alioth panel name, full SDM CRTC caps, and bl_scale/sv_bl_scale")
+    print(f"Patched {p} with alioth panel name, full SDM CRTC caps, bl_scale/sv_bl_scale, and early autorefresh-off")
 
 
 def patch_dpu_plane_caps_alioth(src: Path) -> None:
@@ -575,6 +591,110 @@ def patch_sde_property_handlers(src: Path) -> None:
         cc.write_text(ccs, encoding="utf-8")
         print(f"Patched {cc}: SDE_DSPP_HIST_CTRL_V1 & SDE_DSPP_HIST_IRQ_V1 atomic set/get handlers")
 
+
+def patch_dpu_e2big_diag(src: Path) -> None:
+    """Log ratelimited diagnostics on silent -E2BIG paths in dpu_plane.c and dpu_crtc.c."""
+    plane_c = src / "drivers/gpu/drm/msm/disp/dpu1/dpu_plane.c"
+    ps = plane_c.read_text(encoding="utf-8")
+    if "alioth dpu_plane -E2BIG" not in ps:
+        replacements = [
+            (
+                '\t\tDPU_DEBUG_PLANE(pdpu, "invalid source " DRM_RECT_FMT "\\n",\n'
+                '\t\t\t\tDRM_RECT_ARG(&pipe_cfg->src_rect));\n'
+                '\t\treturn -E2BIG;\n',
+                '\t\tpr_warn_ratelimited("alioth dpu_plane -E2BIG: invalid src " DRM_RECT_FMT " min=%u\\n",\n'
+                '\t\t\t\t    DRM_RECT_ARG(&pipe_cfg->src_rect), min_src_size);\n'
+                '\t\treturn -E2BIG;\n',
+            ),
+            (
+                '\t\tDPU_DEBUG_PLANE(pdpu, "plane exceeds max mdp core clk limits\\n");\n'
+                '\t\treturn -E2BIG;\n',
+                '\t\tpr_warn_ratelimited("alioth dpu_plane -E2BIG: clk=%llu > max=%llu\\n",\n'
+                '\t\t\t\t    _dpu_plane_calc_clk(mode, pipe_cfg),\n'
+                '\t\t\t\t    kms->perf.max_core_clk_rate);\n'
+                '\t\treturn -E2BIG;\n',
+            ),
+            (
+                '\t\tDPU_DEBUG_PLANE(pdpu, "invalid framebuffer " DRM_RECT_FMT "\\n",\n'
+                '\t\t\t\tDRM_RECT_ARG(&fb_rect));\n'
+                '\t\treturn -E2BIG;\n',
+                '\t\tpr_warn_ratelimited("alioth dpu_plane -E2BIG: invalid fb " DRM_RECT_FMT "\\n",\n'
+                '\t\t\t\t    DRM_RECT_ARG(&fb_rect));\n'
+                '\t\treturn -E2BIG;\n',
+            ),
+            (
+                '\tfor (i = 0; i < pstate->layout.num_planes; i++)\n'
+                '\t\tif (pstate->layout.plane_pitch[i] > DPU_SSPP_MAX_PITCH_SIZE)\n'
+                '\t\t\treturn -E2BIG;\n',
+                '\tfor (i = 0; i < pstate->layout.num_planes; i++)\n'
+                '\t\tif (pstate->layout.plane_pitch[i] > DPU_SSPP_MAX_PITCH_SIZE) {\n'
+                '\t\t\tpr_warn_ratelimited("alioth dpu_plane -E2BIG: pitch[%d]=%u > %u\\n",\n'
+                '\t\t\t\t\t    i, pstate->layout.plane_pitch[i],\n'
+                '\t\t\t\t\t    DPU_SSPP_MAX_PITCH_SIZE);\n'
+                '\t\t\treturn -E2BIG;\n'
+                '\t\t}\n',
+            ),
+            (
+                '\t\t\tDPU_DEBUG_PLANE(pdpu, "invalid src " DRM_RECT_FMT " line:%u\\n",\n'
+                '\t\t\t\t\tDRM_RECT_ARG(&pipe_cfg->src_rect), max_linewidth);\n'
+                '\t\t\treturn -E2BIG;\n',
+                '\t\t\tpr_warn_ratelimited("alioth dpu_plane -E2BIG: src > 2*max_line " DRM_RECT_FMT " line=%u\\n",\n'
+                '\t\t\t\t\t    DRM_RECT_ARG(&pipe_cfg->src_rect), max_linewidth);\n'
+                '\t\t\treturn -E2BIG;\n',
+            ),
+            (
+                '\t\tDPU_DEBUG_PLANE(pdpu, "invalid " DRM_RECT_FMT " /" DRM_RECT_FMT\n'
+                '\t\t\t\t" max_line:%u, can\'t use split source\\n",\n'
+                '\t\t\t\tDRM_RECT_ARG(&pipe_cfg->src_rect),\n'
+                '\t\t\t\tDRM_RECT_ARG(&r_pipe_cfg->src_rect),\n'
+                '\t\t\t\tmax_linewidth);\n'
+                '\t\treturn -E2BIG;\n',
+                '\t\tpr_warn_ratelimited("alioth dpu_plane -E2BIG: split src " DRM_RECT_FMT " / " DRM_RECT_FMT " max_line=%u\\n",\n'
+                '\t\t\t\t    DRM_RECT_ARG(&pipe_cfg->src_rect),\n'
+                '\t\t\t\t    DRM_RECT_ARG(&r_pipe_cfg->src_rect),\n'
+                '\t\t\t\t    max_linewidth);\n'
+                '\t\treturn -E2BIG;\n',
+            ),
+        ]
+        for old, new in replacements:
+            if old not in ps:
+                sys.exit(f"ERROR: dpu_plane -E2BIG anchor not found in {plane_c}: {old[:60]!r}")
+            ps = ps.replace(old, new, 1)
+        plane_c.write_text(ps, encoding="utf-8")
+        print(f"Patched {plane_c}: ratelimited -E2BIG diagnostics")
+
+    crtc_c = src / "drivers/gpu/drm/msm/disp/dpu1/dpu_crtc.c"
+    cs = crtc_c.read_text(encoding="utf-8")
+    if "alioth dpu_crtc -E2BIG" not in cs:
+        c_replacements = [
+            (
+                '\tif (!dpu_kms->catalog->caps->has_3d_merge &&\n'
+                '\t    adj_mode->hdisplay > dpu_kms->catalog->caps->max_mixer_width)\n'
+                '\t\treturn -E2BIG;\n',
+                '\tif (!dpu_kms->catalog->caps->has_3d_merge &&\n'
+                '\t    adj_mode->hdisplay > dpu_kms->catalog->caps->max_mixer_width) {\n'
+                '\t\tpr_warn_ratelimited("alioth dpu_crtc -E2BIG: no 3d_merge hdisplay=%d > max_mixer=%u\\n",\n'
+                '\t\t\t\t    adj_mode->hdisplay, dpu_kms->catalog->caps->max_mixer_width);\n'
+                '\t\treturn -E2BIG;\n'
+                '\t}\n',
+            ),
+            (
+                '\t\tif (drm_rect_width(r) > dpu_kms->catalog->caps->max_mixer_width)\n'
+                '\t\t\treturn -E2BIG;\n',
+                '\t\tif (drm_rect_width(r) > dpu_kms->catalog->caps->max_mixer_width) {\n'
+                '\t\t\tpr_warn_ratelimited("alioth dpu_crtc -E2BIG: lm[%d] width=%d > max_mixer=%u\\n",\n'
+                '\t\t\t\t\t    i, drm_rect_width(r), dpu_kms->catalog->caps->max_mixer_width);\n'
+                '\t\t\treturn -E2BIG;\n'
+                '\t\t}\n',
+            ),
+        ]
+        for old, new in c_replacements:
+            if old not in cs:
+                sys.exit(f"ERROR: dpu_crtc -E2BIG anchor not found in {crtc_c}: {old[:60]!r}")
+            cs = cs.replace(old, new, 1)
+        crtc_c.write_text(cs, encoding="utf-8")
+        print(f"Patched {crtc_c}: ratelimited -E2BIG diagnostics")
+
 def main() -> None:
     if len(sys.argv) != 2:
         sys.exit(f"Usage: {sys.argv[0]} <kernel-src-dir>")
@@ -585,6 +705,7 @@ def main() -> None:
     patch_kgsl_pm_balance(src)
     patch_build_fixes(src)
     patch_sde_property_handlers(src)
+    patch_dpu_e2big_diag(src)
 
 
 if __name__ == "__main__":

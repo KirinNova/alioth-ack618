@@ -18,6 +18,10 @@
 #include <drm/drm_modes.h>
 #include <drm/drm_panel.h>
 
+static bool cont_splash = true;
+module_param_named(cont_splash, cont_splash, bool, 0444);
+MODULE_PARM_DESC(cont_splash, "Adopt live bootloader AMS667XX01 panel state on first boot");
+
 struct ams667xx01 {
 	struct drm_panel panel;
 	struct drm_connector *connector;
@@ -28,6 +32,8 @@ struct ams667xx01 {
 	struct gpio_desc *reset_gpio;
 	struct mutex lock;
 	bool prepared;
+	bool cont_splash_done;
+	bool splash_adopted;
 };
 
 struct panel_desc {
@@ -272,6 +278,7 @@ static int ams667xx01_prepare(struct drm_panel *panel)
 	struct ams667xx01 *ctx = to_ams667xx01(panel);
 	struct device *dev = &ctx->dsi->dev;
 	struct drm_dsc_picture_parameter_set pps;
+	bool adopted_splash = false;
 	int ret;
 
 	ret = regulator_bulk_enable(ARRAY_SIZE(ctx->supplies), ctx->supplies);
@@ -280,35 +287,78 @@ static int ams667xx01_prepare(struct drm_panel *panel)
 		return ret;
 	}
 
-	/* Official vddio qcom,supply-post-on-sleep = <20> */
-	usleep_range(20000, 21000);
+	if (!ctx->cont_splash_done) {
+		ctx->cont_splash_done = true;
+		if (cont_splash) {
+			u8 mode = 0;
+			u8 bl[2] = {};
+			int pm_ret;
 
-	ams667xx01_reset(ctx);
+			pm_ret = mipi_dsi_dcs_get_power_mode(ctx->dsi, &mode);
+			if (pm_ret) {
+				usleep_range(2000, 3000);
+				pm_ret = mipi_dsi_dcs_get_power_mode(ctx->dsi, &mode);
+			}
+			if (!pm_ret && mode == 0x9c) {
+				ssize_t bl_ret = mipi_dsi_dcs_read(ctx->dsi,
+								   MIPI_DCS_GET_DISPLAY_BRIGHTNESS,
+								   bl, sizeof(bl));
+				u16 abl_bl = (bl_ret == sizeof(bl)) ?
+					     (((u16)bl[0] << 8) | bl[1]) : 0;
 
-	ret = ctx->desc->init_sequence(ctx);
-	if (ret < 0) {
-		dev_err(dev, "Failed to initialize panel: %d\n", ret);
-		goto err_disable;
+				if (abl_bl > 0 && abl_bl <= 2047 && ctx->panel.backlight)
+					ctx->panel.backlight->props.brightness = abl_bl;
+				dev_info(dev,
+					 "AMS667XX01 cont_splash handoff: panel already awake (0x0a=%#x, 0x52=%zd:[%02x %02x], bl=%u), skipping reset & init\n",
+					 mode, bl_ret, bl[0], bl[1],
+					 ctx->panel.backlight ? ctx->panel.backlight->props.brightness : 0);
+				adopted_splash = true;
+			} else {
+				dev_info(dev,
+					 "AMS667XX01 cont_splash fallback: 0x0a read rc=%d mode=%#x, running full init\n",
+					 pm_ret, mode);
+				if (!pm_ret && (mode & 0x10)) {
+					mipi_dsi_dcs_set_display_off(ctx->dsi);
+					msleep(20);
+					mipi_dsi_dcs_enter_sleep_mode(ctx->dsi);
+					msleep(120);
+				}
+			}
+		}
 	}
 
-	drm_dsc_pps_payload_pack(&pps, ctx->desc->dsc);
+	if (!adopted_splash) {
+		/* Official vddio qcom,supply-post-on-sleep = <20> */
+		usleep_range(20000, 21000);
 
-	ret = mipi_dsi_picture_parameter_set(ctx->dsi, &pps);
-	if (ret < 0) {
-		dev_err(panel->dev, "failed to transmit PPS: %d\n", ret);
-		goto err_disable;
+		ams667xx01_reset(ctx);
+
+		ret = ctx->desc->init_sequence(ctx);
+		if (ret < 0) {
+			dev_err(dev, "Failed to initialize panel: %d\n", ret);
+			goto err_disable;
+		}
+
+		drm_dsc_pps_payload_pack(&pps, ctx->desc->dsc);
+
+		ret = mipi_dsi_picture_parameter_set(ctx->dsi, &pps);
+		if (ret < 0) {
+			dev_err(panel->dev, "failed to transmit PPS: %d\n", ret);
+			goto err_disable;
+		}
+
+		ret = mipi_dsi_compression_mode(ctx->dsi, true);
+		if (ret < 0) {
+			dev_err(dev, "failed to enable compression mode: %d\n", ret);
+			goto err_disable;
+		}
+
+		msleep(28);
 	}
-
-	ret = mipi_dsi_compression_mode(ctx->dsi, true);
-	if (ret < 0) {
-		dev_err(dev, "failed to enable compression mode: %d\n", ret);
-		goto err_disable;
-	}
-
-	msleep(28);
 
 	mutex_lock(&ctx->lock);
 	ctx->prepared = true;
+	ctx->splash_adopted = adopted_splash;
 	mutex_unlock(&ctx->lock);
 
 	return 0;
@@ -324,7 +374,16 @@ static int ams667xx01_enable(struct drm_panel *panel)
 	struct ams667xx01 *ctx = to_ams667xx01(panel);
 	struct mipi_dsi_device *dsi = ctx->dsi;
 	struct device *dev = &dsi->dev;
+	bool adopted;
 	int ret;
+
+	mutex_lock(&ctx->lock);
+	adopted = ctx->splash_adopted;
+	ctx->splash_adopted = false;
+	mutex_unlock(&ctx->lock);
+
+	if (adopted)
+		return 0;
 
 	ret = mipi_dsi_dcs_set_display_on(dsi);
 	if (ret < 0) {
@@ -377,6 +436,7 @@ static int ams667xx01_unprepare(struct drm_panel *panel)
 
 	mutex_lock(&ctx->lock);
 	ctx->prepared = false;
+	ctx->splash_adopted = false;
 	mutex_unlock(&ctx->lock);
 
 	gpiod_set_value_cansleep(ctx->reset_gpio, 1);
