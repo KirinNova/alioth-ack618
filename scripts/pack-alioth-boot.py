@@ -45,7 +45,7 @@ def read_boot_v3(path):
     if header_version != 3:
         raise SystemExit(
             f"{path}: boot header v{header_version} is not supported; "
-            "this device uses boot v3 (use scripts/pack-boot.py for legacy v2)")
+            "this device uses Android boot image header v3")
     kernel_size, ramdisk_size = struct.unpack_from("<II", raw, 8)
     os_version, header_size = struct.unpack_from("<II", raw, 16)
     kernel_off = align(header_size)
@@ -231,6 +231,7 @@ DEFAULT_BOOT_CMDLINE = (
     "panic=0 "
     "psyche.ashmem=2 "
     "msm.skip_gpu=1 "
+    "msm.psyche_dsi_stock_rate=1 "
     "initcall_blacklist=amba_stub_drv_init,regulator_init_complete,of_platform_sync_state_init "
     "usbcore.autosuspend=-1 "
     "kernelsu.allow_shell=1"
@@ -307,7 +308,7 @@ def main():
     ap.add_argument("--kernel", required=True, help="Image or Image.gz from the build")
     ap.add_argument("--dtb", help="hardened alioth DTB (required when --base-vendor-boot is used)")
     ap.add_argument("--standalone-payload", default=None,
-                    help="directory (e.g. bakasu-module) to embed directly into boot.img ramdisk (zero-module mode)")
+                    help="directory (e.g. ramdisk/runtime) to embed directly into boot.img ramdisk (zero-module mode)")
     ap.add_argument("--kgsl-ko", default=None,
                     help="path to msm_kgsl.ko to embed at ramdisk root /msm_kgsl.ko for PID 1 loading")
     ap.add_argument("--init-wrap", default=str(repo_root / "ramdisk/alioth-init-wrap"),

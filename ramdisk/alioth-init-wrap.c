@@ -360,7 +360,7 @@ static void stage_worker(int notify_fd)
 	snprintf(p_mnt, sizeof(p_mnt), "%s/1/ns/mnt", proc_base);
 	snprintf(p_root, sizeof(p_root), "%s/1/root", proc_base);
 
-	kmsg_log("v11 started: files=%zu pre_drop=%d uid=%u", g_file_count, pre_drop, (unsigned)getuid());
+	kmsg_log("v12 started: files=%zu pre_drop=%d uid=%u", g_file_count, pre_drop, (unsigned)getuid());
 
 	/*
 	 * Detect SELinux policy load via /p/self/attr/current ("u:r:kernel:s0").
@@ -472,7 +472,7 @@ static void stage_worker(int notify_fd)
 	FILE *ef = fopen(EARLY_LOG, "w");
 	if (ef) {
 		chmod(EARLY_LOG, 0644);
-		fprintf(ef, "v11 escalated=%d setns_rc=%d uid=%u before=%s after=%s fd=%d ioctl=%d(err=%d)\n",
+		fprintf(ef, "v12 escalated=%d setns_rc=%d uid=%u before=%s after=%s fd=%d ioctl=%d(err=%d)\n",
 			escalated, setns_rc, (unsigned)getuid(), before, after, ksu_fd, r2, e2);
 		fclose(ef);
 	}
@@ -487,7 +487,7 @@ static void stage_worker(int notify_fd)
 	FILE *logf = fopen(WRAP_LOG, "w");
 	if (logf) {
 		chmod(WRAP_LOG, 0644);
-		fprintf(logf, "=== alioth-init-wrap v11 (BakaSU Enforcing, chroot-isolated) ===\n");
+		fprintf(logf, "=== alioth-init-wrap v12 (BakaSU Enforcing, chroot-isolated) ===\n");
 		fprintf(logf, "escalated=%d setns_rc=%d uid=%u before=%s after=%s fd=%d ioctl=%d(err=%d)\n",
 			escalated, setns_rc, (unsigned)getuid(), before, after, ksu_fd, r2, e2);
 		fflush(logf);
@@ -587,8 +587,31 @@ static void stage_worker(int notify_fd)
 		}
 	}
 
+	/*
+	 * Launch service.sh asynchronously in zero-module mode so late_start setup
+	 * (FastRPC symlinks, CS35L41 tinymix, MGLRU/uclamp, DWC3 USB PM re-assert)
+	 * runs even when ksud is not installed on /data/adb. service.sh uses an
+	 * atomic /dev/.alioth_svc_lock directory to prevent double execution.
+	 */
+	if (access(TARGET_ROOT "/service.sh", R_OK) == 0) {
+		pid_t sp = fork();
+		if (sp == 0) {
+			setsid();
+			setenv("PATH", "/system/bin:/vendor/bin:/data/adb/ksu/bin:/data/adb/ap/bin", 1);
+			char *svc_argv[] = { "/system/bin/sh", TARGET_ROOT "/service.sh", NULL };
+			execv(svc_argv[0], svc_argv);
+			_exit(127);
+		} else if (sp > 0) {
+			kmsg_log("spawned service.sh pid=%d", (int)sp);
+			if (logf) {
+				fprintf(logf, "spawned service.sh pid=%d\n", (int)sp);
+				fflush(logf);
+			}
+		}
+	}
+
 	if (logf) {
-		fprintf(logf, "=== alioth-init-wrap v11 done ===\n");
+		fprintf(logf, "=== alioth-init-wrap v12 done ===\n");
 		fclose(logf);
 		chmod(WRAP_LOG, 0644);
 	}

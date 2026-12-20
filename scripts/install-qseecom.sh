@@ -41,7 +41,7 @@ echo "=== Exporting qcom_scm_qseecom_call from qcom_scm.c ==="
 if ! grep -q "qcom_scm_get_qseecom_tzmem_pool" "$SRC/drivers/firmware/qcom/qcom_scm.c"; then
   cat << 'EOF' >> "$SRC/drivers/firmware/qcom/qcom_scm.c"
 
-/* --- Exported helpers for umi ACK 6.18 QSEECOM driver --- */
+/* --- Exported helpers for alioth ACK 6.18 QSEECOM driver --- */
 #include <soc/qcom/qseecom_scm.h>
 
 struct qcom_tzmem_pool *qcom_scm_get_qseecom_tzmem_pool(void)

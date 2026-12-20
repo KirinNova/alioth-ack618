@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-only
 /*
  * Minimal Qualcomm PM8150B Gen4 Fuel Gauge + SMB5 Charger telemetry driver
- * for Xiaomi Mi 10 (umi / SM8250) on ACK 6.18.
+ * for Redmi K40 (alioth / SM8250-AC) on ACK 6.18.
  *
  * Reads live battery SOC, voltage, current, temperature, and USB/wireless
  * charging state directly from the PM8150B SPMI regmap and exposes standard
@@ -837,5 +837,5 @@ static struct platform_driver pm8150b_batt_driver = {
 };
 module_platform_driver(pm8150b_batt_driver);
 
-MODULE_DESCRIPTION("Minimal PM8150B Fuel Gauge + SMB5 telemetry driver for umi ACK 6.18");
+MODULE_DESCRIPTION("Minimal PM8150B Fuel Gauge + SMB5 telemetry driver for alioth ACK 6.18");
 MODULE_LICENSE("GPL");

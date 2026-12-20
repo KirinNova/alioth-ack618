@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-only
 /*
- * Awinic AW8697 Linear Resonant Actuator (LRA) Haptic Driver for Xiaomi Mi 10 (umi)
+ * Awinic AW8697 Linear Resonant Actuator (LRA) Haptic Driver for Redmi K40 (alioth)
  * Supports real on-chip SRAM waveform playback (/vendor/firmware/aw8697_haptic.bin),
  * stock umi CONT mode tuning, awinic_haptic sysfs interface (for hoshikv-vibrator-rs /
  * ColorOS 17 Vibrator HAL), and Linux input FF support.
@@ -822,5 +822,5 @@ static struct i2c_driver aw8697_driver = {
 };
 module_i2c_driver(aw8697_driver);
 
-MODULE_DESCRIPTION("Awinic AW8697 LRA Haptic Driver for Xiaomi Mi 10 (umi)");
+MODULE_DESCRIPTION("Awinic AW8697 LRA Haptic Driver for Redmi K40 (alioth)");
 MODULE_LICENSE("GPL");

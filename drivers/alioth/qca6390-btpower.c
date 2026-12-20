@@ -149,6 +149,7 @@ static void qca6390_btpower_remove(struct platform_device *pdev)
 }
 
 static const struct of_device_id qca6390_btpower_of_match[] = {
+	{ .compatible = "alioth,qca6390-btpower" },
 	{ .compatible = "umi,qca6390-btpower" },
 	{ }
 };

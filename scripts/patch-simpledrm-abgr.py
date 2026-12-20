@@ -50,7 +50,7 @@ else:
 fh = os.path.join(src, "drivers/gpu/drm/drm_format_helper.c")
 with open(fh) as f:
     txt = f.read()
-marker = "/* umi-ack618: ABGR8888/XBGR8888 -> ARGB8888/XRGB8888 */"
+marker = "/* alioth-ack618: ABGR8888/XBGR8888 -> ARGB8888/XRGB8888 */"
 if marker not in txt:
     old = "\t} else if (fb_format == DRM_FORMAT_XRGB8888) {"
     new = (

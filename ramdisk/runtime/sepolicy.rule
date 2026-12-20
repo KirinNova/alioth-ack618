@@ -1,0 +1,35 @@
+# Surgical SELinux Enforcing policy rules for Redmi K40 (alioth) ACK 6.18
+# Out-of-tree ext-kgsl (/dev/kgsl-3d0) + stock Adreno EGL/Vulkan + QCOM SDM Composer
+# Strictly SELinux Enforcing (ZERO permissive mode).
+
+# 1. QCOM SDM Composer (hal_graphics_composer_default) access to /dev/dri/card*, /dev/kgsl-3d0, DMA-BUF, ION & backlight
+allow hal_graphics_composer_default device dir { search getattr open read }
+allow hal_graphics_composer_default graphics_device dir { search getattr open read }
+allow hal_graphics_composer_default graphics_device chr_file { open read write ioctl map getattr }
+allow hal_graphics_composer_default gpu_device chr_file { open read write ioctl map getattr }
+allow hal_graphics_composer_default dmabuf_system_heap_device chr_file { open read write ioctl getattr }
+allow hal_graphics_composer_default dmabuf_system_heap_device lnk_file { read getattr }
+allow hal_graphics_composer_default device lnk_file { read getattr }
+allow hal_graphics_composer_default ion_device chr_file { open read write ioctl getattr }
+allow hal_graphics_composer_default sysfs dir { search getattr open read }
+allow hal_graphics_composer_default sysfs file { open read getattr }
+allow hal_graphics_composer_default sysfs_leds file { open read write getattr }
+allow hal_graphics_composer_default vendor_sysfs_graphics file { open read write getattr }
+
+# 2. SurfaceFlinger, BootAnim, Allocator, SystemServer, & Apps access to /dev/kgsl-3d0, gpu_model & DMA-BUF/ION
+allow surfaceflinger gpu_device chr_file { open read write ioctl map getattr }
+allow surfaceflinger vendor_sysfs_kgsl_gpu_model file { open read getattr }
+allow surfaceflinger dmabuf_system_heap_device chr_file { open read write ioctl getattr }
+allow surfaceflinger dmabuf_system_heap_device lnk_file { read getattr }
+allow surfaceflinger device lnk_file { read getattr }
+allow bootanim gpu_device chr_file { open read write ioctl map getattr }
+allow hal_graphics_allocator_default dmabuf_system_heap_device chr_file { open read write ioctl getattr }
+allow hal_graphics_allocator_default dmabuf_system_heap_device lnk_file { read getattr }
+allow hal_graphics_allocator_default device lnk_file { read getattr }
+allow hal_graphics_allocator_default ion_device chr_file { open read write ioctl getattr }
+allow system_server gpu_device chr_file { open read write ioctl map getattr }
+allow appdomain gpu_device chr_file { open read write ioctl map getattr }
+
+# 3. MediaSWCodec read/search on KGSL & DRM sysfs/nodes
+allow mediaswcodec gpu_device chr_file { open read write ioctl map getattr }
+allow mediaswcodec vendor_sysfs_kgsl file { open read getattr }

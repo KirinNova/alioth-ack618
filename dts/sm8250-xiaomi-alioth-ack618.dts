@@ -223,7 +223,7 @@
 
 
 	qca6390_btpower: qca6390-btpower {
-		compatible = "umi,qca6390-btpower";
+		compatible = "alioth,qca6390-btpower";
 		vddaon-supply = <&vreg_pmu_aon_0p59>;
 	};
 

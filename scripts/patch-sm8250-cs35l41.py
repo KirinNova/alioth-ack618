@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """
 Patch sound/soc/qcom/sm8250.c so TERTIARY_MI2S_RX configures ALL codec DAIs
-(both CS35L41 stereo amps on Xiaomi Mi 10 umi) with DAI fmt + SCLK sysclk,
+(dual CS35L41 stereo amps on Redmi K40 alioth) with DAI fmt + SCLK sysclk,
 preventing CS35L41 PLL lock timeout (Enable(1) failed: -110).
 """
 import sys

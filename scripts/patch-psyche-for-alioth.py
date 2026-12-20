@@ -302,6 +302,127 @@ def patch_build_fixes(src: Path) -> None:
         print(f"Patched {clk_c}: alioth orphan pclk0 reparent handoff (matches lmi)")
 
 
+
+def patch_sde_property_handlers(src: Path) -> None:
+    """Wire atomic_set/get handlers for bl_scale, sv_bl_scale, and SDE_DSPP_HIST_* (matches lmi).
+
+    Without these handlers, drm_atomic_connector_set_property() and
+    dpu_crtc_atomic_set_property() return -EINVAL whenever QCOM SDM Composer
+    commits bl_scale/sv_bl_scale or DSPP histogram properties, causing black screen.
+    """
+    # 1. drivers/gpu/drm/drm_atomic_uapi.c: bl_scale (0..1024) & sv_bl_scale (0..65535)
+    uapi = src / "drivers/gpu/drm/drm_atomic_uapi.c"
+    us = uapi.read_text(encoding="utf-8")
+    if "alioth_fixed_scale" not in us:
+        helper_anchor = (
+            'static bool psyche_retire_fence_property(const struct drm_connector *connector,\n'
+            '\t\t\t\t\tconst struct drm_property *property)\n'
+        )
+        helper_code = (
+            'static u32 alioth_fixed_scale(const struct drm_connector *connector,\n'
+            '\t\t\t      const struct drm_property *property)\n'
+            '{\n'
+            '\tif (connector->connector_type != DRM_MODE_CONNECTOR_DSI ||\n'
+            '\t    !of_machine_is_compatible("xiaomi,alioth"))\n'
+            '\t\treturn 0;\n'
+            '\tif (!strcmp(property->name, "bl_scale"))\n'
+            '\t\treturn 1024;\n'
+            '\tif (!strcmp(property->name, "sv_bl_scale"))\n'
+            '\t\treturn 65535;\n'
+            '\treturn 0;\n'
+            '}\n\n'
+        )
+        set_anchor = '\t} else if (psyche_retire_fence_property(connector, property)) {\n'
+        set_code = (
+            '\t} else if (alioth_fixed_scale(connector, property)) {\n'
+            '\t\tif (val > alioth_fixed_scale(connector, property))\n'
+            '\t\t\treturn -EINVAL;\n'
+            '\t\treturn 0;\n'
+        )
+        get_anchor = '\t} else if (psyche_retire_fence_property(connector, property)) {\n\t\t*val = U64_MAX;\n'
+        get_code = (
+            get_anchor +
+            '\t} else if (alioth_fixed_scale(connector, property)) {\n'
+            '\t\t*val = alioth_fixed_scale(connector, property);\n'
+        )
+        if helper_anchor not in us or set_anchor not in us or get_anchor not in us:
+            sys.exit(f"ERROR: bl_scale anchors not found in {uapi}")
+        us = us.replace(helper_anchor, helper_code + helper_anchor, 1)
+        us = us.replace(set_anchor, set_code + set_anchor, 1)
+        us = us.replace(get_anchor, get_code, 1)
+        uapi.write_text(us, encoding="utf-8")
+        print(f"Patched {uapi}: bl_scale & sv_bl_scale atomic set/get handlers")
+
+    # 2. drivers/gpu/drm/msm/disp/dpu1/dpu_crtc.h: store histogram state on dpu_crtc_state
+    ch = src / "drivers/gpu/drm/msm/disp/dpu1/dpu_crtc.h"
+    chs = ch.read_text(encoding="utf-8")
+    if "alioth_hist_ctrl" not in chs:
+        h_anchor = '\tu32 psyche_output_fence_offset;\n'
+        h_new = (
+            '\tu32 psyche_output_fence_offset;\n'
+            '\tu16 alioth_hist_irq;\n'
+            '\tbool alioth_hist_ctrl;\n'
+        )
+        if h_anchor not in chs:
+            sys.exit(f"ERROR: psyche_output_fence_offset anchor not found in {ch}")
+        ch.write_text(chs.replace(h_anchor, h_new, 1), encoding="utf-8")
+        print(f"Patched {ch}: alioth_hist_ctrl / alioth_hist_irq state fields")
+
+    # 3. drivers/gpu/drm/msm/disp/dpu1/dpu_crtc.c: SDE_DSPP_HIST_CTRL_V1 / SDE_DSPP_HIST_IRQ_V1
+    cc = src / "drivers/gpu/drm/msm/disp/dpu1/dpu_crtc.c"
+    ccs = cc.read_text(encoding="utf-8")
+    if "SDE_DSPP_HIST_CTRL_V1" not in ccs:
+        c_set_anchor = (
+            '\t\tif (!strcmp(property->name, "output_fence_offset")) {\n'
+            '\t\t\tif (val > 1)\n'
+            '\t\t\t\treturn -EINVAL;\n'
+            '\t\t\tif (val)\n'
+            '\t\t\t\tpr_info_once("psyche: SDM requested output_fence_offset=%llu\\n", val);\n'
+            '\t\t\tcstate->psyche_output_fence_offset = (u32)val;\n'
+            '\t\t\treturn 0;\n'
+            '\t\t}\n'
+        )
+        c_set_extra = (
+            '\t\tif (of_machine_is_compatible("xiaomi,alioth")) {\n'
+            '\t\t\tif (!strcmp(property->name, "SDE_DSPP_HIST_CTRL_V1")) {\n'
+            '\t\t\t\tif (val > 1)\n'
+            '\t\t\t\t\treturn -EINVAL;\n'
+            '\t\t\t\tcstate->alioth_hist_ctrl = val;\n'
+            '\t\t\t\treturn 0;\n'
+            '\t\t\t}\n'
+            '\t\t\tif (!strcmp(property->name, "SDE_DSPP_HIST_IRQ_V1")) {\n'
+            '\t\t\t\tif (val > U16_MAX)\n'
+            '\t\t\t\t\treturn -EINVAL;\n'
+            '\t\t\t\tcstate->alioth_hist_irq = val;\n'
+            '\t\t\t\treturn 0;\n'
+            '\t\t\t}\n'
+            '\t\t}\n'
+        )
+        c_get_anchor = (
+            '\t\tif (!strcmp(property->name, "output_fence_offset")) {\n'
+            '\t\t\t*val = cstate->psyche_output_fence_offset;\n'
+            '\t\t\treturn 0;\n'
+            '\t\t}\n'
+        )
+        c_get_extra = (
+            '\t\tif (of_machine_is_compatible("xiaomi,alioth")) {\n'
+            '\t\t\tif (!strcmp(property->name, "SDE_DSPP_HIST_CTRL_V1")) {\n'
+            '\t\t\t\t*val = cstate->alioth_hist_ctrl;\n'
+            '\t\t\t\treturn 0;\n'
+            '\t\t\t}\n'
+            '\t\t\tif (!strcmp(property->name, "SDE_DSPP_HIST_IRQ_V1")) {\n'
+            '\t\t\t\t*val = cstate->alioth_hist_irq;\n'
+            '\t\t\t\treturn 0;\n'
+            '\t\t\t}\n'
+            '\t\t}\n'
+        )
+        if c_set_anchor not in ccs or c_get_anchor not in ccs:
+            sys.exit(f"ERROR: SDE_DSPP_HIST anchors not found in {cc}")
+        ccs = ccs.replace(c_set_anchor, c_set_anchor + c_set_extra, 1)
+        ccs = ccs.replace(c_get_anchor, c_get_anchor + c_get_extra, 1)
+        cc.write_text(ccs, encoding="utf-8")
+        print(f"Patched {cc}: SDE_DSPP_HIST_CTRL_V1 & SDE_DSPP_HIST_IRQ_V1 atomic set/get handlers")
+
 def main() -> None:
     if len(sys.argv) != 2:
         sys.exit(f"Usage: {sys.argv[0]} <kernel-src-dir>")
@@ -310,6 +431,7 @@ def main() -> None:
     patch_dpu_kms_alioth(src)
     patch_kgsl_pm_balance(src)
     patch_build_fixes(src)
+    patch_sde_property_handlers(src)
 
 
 if __name__ == "__main__":

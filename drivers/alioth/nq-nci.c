@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-only
 /*
- * NXP SN100U / Qualcomm /dev/nq-nci I2C NFC driver for Xiaomi Mi 10 (umi) on ACK 6.18.
+ * NXP SN100U / Qualcomm /dev/nq-nci I2C NFC driver for Redmi K40 (alioth) on ACK 6.18.
  * Supports Android android.hardware.nfc@1.2-service (NXP NCI HAL).
  */
 
@@ -337,5 +337,5 @@ static struct i2c_driver nq_driver = {
 };
 module_i2c_driver(nq_driver);
 
-MODULE_DESCRIPTION("NXP SN100U /dev/nq-nci I2C NFC driver for Xiaomi Mi 10 (umi)");
+MODULE_DESCRIPTION("NXP SN100U /dev/nq-nci I2C NFC driver for Redmi K40 (alioth)");
 MODULE_LICENSE("GPL");

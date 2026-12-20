@@ -276,7 +276,7 @@ CONFIG_FONT_SUPPORT=y
 CONFIG_FONTS=y
 CONFIG_FONT_8x16=y
 CONFIG_FONT_TER16x32=y
-# --- Phase 3: Mainline DRM/MSM Display + Adreno 650 GPU + Touch ---
+# --- Phase 3: DRM/MSM SDE Display + Touch (GPU served by out-of-tree ext-kgsl) ---
 CONFIG_DRM=y
 CONFIG_DRM_KMS_HELPER=y
 CONFIG_DRM_SIMPLEDRM=y
@@ -350,8 +350,8 @@ CONFIG_BATTERY_QCOM_BATTMGR=y
 CONFIG_REGMAP_SPI=y
 CONFIG_DRM_PANEL=y
 
-# === Early-boot alignment (umi-ack618 / elish-6.18 / K40 stock boot.img) ===
-# Keep RELOCATABLE + RANDOMIZE_BASE enabled (matches umi-ack618, psyche, and elish-6.18)
+# === Early-boot alignment (psyche / lmi / K40 stock boot.img) ===
+# Keep RELOCATABLE + RANDOMIZE_BASE enabled (matches psyche / lmi SM8250-AC boot chain)
 # so Qualcomm ABL can relocate Image safely without hanging in head.S.
 CONFIG_RELOCATABLE=y
 CONFIG_RANDOMIZE_BASE=y

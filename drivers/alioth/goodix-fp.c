@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-only
 /*
  * Goodix Optical Fingerprint on Display (FOD) + Xiaomi Touch FOD bridge
- * for Xiaomi Mi 10 (umi) on ACK 6.18.
+ * for Redmi K40 (alioth) on ACK 6.18.
  *
  * Exposes:
  *   - /dev/goodix_fp     (GF_IOC_* ioctls + Netlink 25 IRQ events)

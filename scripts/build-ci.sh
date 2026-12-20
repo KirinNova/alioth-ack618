@@ -96,29 +96,12 @@ for p in "$REPO_ROOT/patches/alioth/"*.patch; do
   fi
 done
 
-echo "=== Checking Q6Voice (MVM/CVS/CVP/DAI) for cellular voice calls ==="
+echo "=== Installing Q6Voice DT binding header (using psyche built-in SND_SOC_QDSP6_VOICE) ==="
 cp "$REPO_ROOT/drivers/q6voice/qcom,q6voice.h" "$SRC/include/dt-bindings/sound/"
-if grep -q "CONFIG_SND_SOC_QDSP6_VOICE" "$SRC/sound/soc/qcom/qdsp6/Makefile"; then
-  echo "Using psyche built-in SND_SOC_QDSP6_VOICE (snd-q6voice)"
-else
-  cp "$REPO_ROOT/drivers/q6voice/"q6*.c "$REPO_ROOT/drivers/q6voice/"q6*.h "$SRC/sound/soc/qcom/qdsp6/"
-  grep -q "SND_SOC_QDSP6_Q6VOICE" "$SRC/sound/soc/qcom/Kconfig" || cat >> "$SRC/sound/soc/qcom/Kconfig" << 'KCEOF'
-
-config SND_SOC_QDSP6_Q6VOICE_DAI
-	tristate
-
-config SND_SOC_QDSP6_Q6VOICE
-	tristate "QDSP6 Q6Voice audio driver"
-	depends on SND_SOC_QDSP6
-	select SND_SOC_QDSP6_Q6VOICE_DAI
-	help
-	  Support for Qualcomm Q6Voice (MVM/CVS/CVP/DAI) cellular call audio.
-KCEOF
-  grep -q "q6voice-dai.o" "$SRC/sound/soc/qcom/qdsp6/Makefile" || cat >> "$SRC/sound/soc/qcom/qdsp6/Makefile" << 'MKEOF'
-obj-$(CONFIG_SND_SOC_QDSP6_Q6VOICE) += q6cvp.o q6cvs.o q6mvm.o q6voice-common.o q6voice.o
-obj-$(CONFIG_SND_SOC_QDSP6_Q6VOICE_DAI) += q6voice-dai.o
-MKEOF
-fi
+grep -q "CONFIG_SND_SOC_QDSP6_VOICE" "$SRC/sound/soc/qcom/qdsp6/Makefile" || {
+  echo "ERROR: psyche kernel tree missing CONFIG_SND_SOC_QDSP6_VOICE" >&2
+  exit 1
+}
 
 grep -q "panel-samsung-ams667xx01.o" "$SRC/drivers/gpu/drm/panel/Makefile" || \
   echo 'obj-$(CONFIG_DRM_MIPI_DSI) += panel-samsung-ams667xx01.o' >> "$SRC/drivers/gpu/drm/panel/Makefile"
