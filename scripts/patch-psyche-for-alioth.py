@@ -157,7 +157,7 @@ def patch_dpu_kms_alioth(src: Path) -> None:
     #    Max Low/High Bw=0, QoSImpl bandwidth limit 0.000 -> BAD_DISPLAY black screen)
     if "max_blendstages=" not in s:
         old_buf = '	char caps[256];\n'
-        new_buf = '	char caps[512];\n'
+        new_buf = '	char caps[768];\n'
         old_scn = (
             '		scnprintf(caps, sizeof(caps),\n'
             '			  "max_mdp_clk=%llu\\nmax_linewidth=%u\\nqseed_type=qseed3lite\\nhw_version=%u\\n",\n'
@@ -172,6 +172,11 @@ def patch_dpu_kms_alioth(src: Path) -> None:
             '			  "max_bandwidth_low=%llu\\nmax_bandwidth_high=%llu\\n"\n'
             '			  "min_core_ib=%llu\\nmin_dram_ib=%llu\\n"\n'
             '			  "max_mdp_clk=%llu\\nqseed_type=qseed3lite\\n"\n'
+            '			  "core_ib_ff=1.1\\ncore_clk_ff=1.05\\n"\n'
+            '			  "undersized_prefill_lines=2\\nmacrotile_prefill_lines=4\\n"\n'
+            '			  "yuv_nv12_prefill_lines=8\\nlinear_prefill_lines=1\\n"\n'
+            '			  "downscaling_prefill_lines=1\\nxtra_prefill_lines=2\\n"\n'
+            '			  "amortizable_threshold=25\\nubwc_bw_calc_ver=1\\n"\n'
             '			  "min_prefill_lines=%u\\nnum_mnoc_ports=2\\naxi_bus_width=32\\n",\n'
             '			  hw_rev,\n'
             '			  kms->catalog->caps->max_mixer_width,\n'
@@ -190,6 +195,37 @@ def patch_dpu_kms_alioth(src: Path) -> None:
 
     p.write_text(s, encoding="utf-8")
     print(f"Patched {p} with alioth panel name, full SDM CRTC caps, and bl_scale/sv_bl_scale")
+
+
+def patch_dpu_plane_caps_alioth(src: Path) -> None:
+    """Expose SM8250 per-pipe bandwidth limits in plane capabilities for SDM QoSImpl."""
+    p = src / "drivers/gpu/drm/msm/disp/dpu1/dpu_plane.c"
+    s = p.read_text(encoding="utf-8")
+    if "max_per_pipe_bw=" in s:
+        print(f"Already patched {p} with per-pipe bandwidth caps")
+        return
+
+    old_sz = '\tsize_t len, size = 256 + (size_t)num_formats * 5;\n'
+    new_sz = '\tsize_t len, size = 512 + (size_t)num_formats * 5;\n'
+    old_caps = (
+        '\tlen += scnprintf(caps + len, size - len,\n'
+        '\t\t\t "\\nmax_linewidth=%u\\nmax_upscale=%u\\nmax_downscale=%u\\n%s",\n'
+        '\t\t\t max_linewidth, max_upscale, max_downscale,\n'
+        '\t\t\t is_vig ? "true_inline_rot_rev=256\\n" : "");\n'
+    )
+    new_caps = (
+        '\tlen += scnprintf(caps + len, size - len,\n'
+        '\t\t\t "\\nmax_linewidth=%u\\nmax_upscale=%u\\nmax_downscale=%u\\n"\n'
+        '\t\t\t "max_per_pipe_bw=4400000000\\nmax_per_pipe_bw_high=5300000000\\n"\n'
+        '\t\t\t "inverse_pma=1\\n%s",\n'
+        '\t\t\t max_linewidth, max_upscale, max_downscale,\n'
+        '\t\t\t is_vig ? "true_inline_rot_rev=256\\n" : "");\n'
+    )
+    if old_sz not in s or old_caps not in s:
+        sys.exit(f"ERROR: plane capabilities anchor not found in {p}")
+    s = s.replace(old_sz, new_sz, 1).replace(old_caps, new_caps, 1)
+    p.write_text(s, encoding="utf-8")
+    print(f"Patched {p} with SM8250 max_per_pipe_bw/max_per_pipe_bw_high")
 
 
 def patch_kgsl_pm_balance(src: Path) -> None:
@@ -473,6 +509,7 @@ def main() -> None:
     src = Path(sys.argv[1])
     patch_compat_guards(src)
     patch_dpu_kms_alioth(src)
+    patch_dpu_plane_caps_alioth(src)
     patch_kgsl_pm_balance(src)
     patch_build_fixes(src)
     patch_sde_property_handlers(src)
