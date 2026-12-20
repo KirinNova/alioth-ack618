@@ -1,11 +1,12 @@
 #!/system/bin/sh
-# Redmi K40 (alioth / SM8250-AC) ACK 6.18 BakaSU/KernelSU post-fs-data script
+# Redmi K40 (alioth / SM8250-AC) ACK 6.18 runtime post-fs-data script
+# Shared by ramdisk/runtime/ and bakasu-module/; keep both copies identical
+# (scripts/check-repo.sh verifies this before every build).
 # Architecture: out-of-tree ext-kgsl (/dev/kgsl-3d0) + stock Adreno EGL/Vulkan +
 #               stock QCOM SDM Composer (SDE compat layer in msm_drm).
 # 100% Magisk-free & strictly SELinux Enforcing.
 
-MODDIR=${0%/*}
-LOG=/data/local/tmp/alioth_bakasu_module.log
+LOG=/data/local/tmp/alioth_runtime_pfd.log
 
 # Guard: activate only on ACK 6.18 kernels
 case "$(uname -r)" in
@@ -13,14 +14,14 @@ case "$(uname -r)" in
     *) exit 0 ;;
 esac
 
-# Atomic single-run lock per boot (prevents race between alioth-init-wrap and ksud)
+# Atomic single-run lock per boot (prevents double execution)
 mkdir /dev/.alioth_pfd_lock 2>/dev/null || exit 0
 
-echo "=== alioth_ack618 post-fs-data (ext-kgsl + stock SDM) on $(uname -r) ===" > "$LOG"
+echo "=== alioth_ack618 runtime post-fs-data (ext-kgsl + stock SDM) on $(uname -r) ===" > "$LOG"
 chmod 0644 "$LOG" 2>/dev/null || true
 echo "ctx=$(cat /proc/self/attr/current 2>/dev/null) uid=$(id -u 2>/dev/null)" >> "$LOG"
 
-# Locate BakaSU / KernelSU resetprop
+# Locate BakaSU / KernelSU resetprop if present on /data/adb
 RESETPROP=""
 for rp in /data/adb/ksu/bin/resetprop /data/adb/ap/bin/resetprop /sbin/resetprop /system/bin/resetprop; do
     if [ -x "$rp" ]; then
@@ -41,14 +42,15 @@ set_ro_prop() {
     fi
 }
 
-# Clean up any leftover persist.graphics.egl from earlier Turnip/ANGLE experiments
+# Clear any stale graphics EGL property from an earlier boot image
 if [ -n "$RESETPROP" ]; then
     "$RESETPROP" -p -d persist.graphics.egl 2>/dev/null || true
 fi
 
-# 1. Kernel VM / threads tuning & Stock SDM Composer stability properties (matches lmi)
+# 1. HyperOS 4 / Android 17 memcg groups, VM limits & Stock SDM Composer stability properties
 if [ -d /dev/memcg ]; then
-    mkdir -p /dev/memcg/mimd/critical0 /dev/memcg/mimd/critical1 /dev/memcg/mimd/critical2              /dev/memcg/camera/service 2>/dev/null || true
+    mkdir -p /dev/memcg/mimd/critical0 /dev/memcg/mimd/critical1 /dev/memcg/mimd/critical2 \
+             /dev/memcg/camera/service 2>/dev/null || true
     chown root:system /dev/memcg/mimd /dev/memcg/mimd/critical0 /dev/memcg/mimd/critical1 /dev/memcg/mimd/critical2 2>/dev/null || true
     chown system:system /dev/memcg/camera /dev/memcg/camera/service 2>/dev/null || true
 fi
@@ -87,6 +89,13 @@ else
     echo "WARN: /dev/kgsl-3d0 not yet present at post-fs-data" >> "$LOG"
 fi
 
+# Relabel ACK 6.18 3d00000.gpu gpu_model node to match stock vendor_file_contexts
+if [ -r /sys/class/kgsl/kgsl-3d0/gpu_model ]; then
+    GPU_MODEL_REAL=$(readlink -f /sys/class/kgsl/kgsl-3d0/gpu_model 2>/dev/null || echo /sys/class/kgsl/kgsl-3d0/gpu_model)
+    chcon u:object_r:vendor_sysfs_kgsl_gpu_model:s0 "$GPU_MODEL_REAL" 2>/dev/null || true
+    echo "gpu_model labeled: $(ls -Z "$GPU_MODEL_REAL" 2>/dev/null)" >> "$LOG"
+fi
+
 if [ -d /dev/dma_heap ]; then
     chmod 0755 /dev/dma_heap 2>/dev/null || true
     chmod 0666 /dev/dma_heap/* 2>/dev/null || true
@@ -105,9 +114,14 @@ if [ -d /dev/dri ]; then
     chcon u:object_r:graphics_device:s0 /dev/dri/card* 2>/dev/null || true
 fi
 
+# Relabel ACK 6.18 ae00000.display-subsystem backlight nodes to vendor_sysfs_graphics
+# so Lights HAL and QCOM SDM Composer can write brightness under SELinux Enforcing
 if [ -d /sys/class/backlight/panel0-backlight ]; then
-    chown system:system /sys/class/backlight/panel0-backlight/brightness 2>/dev/null || true
-    chmod 0664 /sys/class/backlight/panel0-backlight/brightness 2>/dev/null || true
+    BL_DIR=$(readlink -f /sys/class/backlight/panel0-backlight 2>/dev/null || echo /sys/class/backlight/panel0-backlight)
+    chown system:system "$BL_DIR/brightness" 2>/dev/null || true
+    chmod 0664 "$BL_DIR/brightness" 2>/dev/null || true
+    chcon u:object_r:vendor_sysfs_graphics:s0 "$BL_DIR/brightness" "$BL_DIR/max_brightness" 2>/dev/null || true
+    echo "backlight labeled: $(ls -lZ "$BL_DIR/brightness" 2>/dev/null)" >> "$LOG"
 fi
 
-echo "=== alioth_ack618 post-fs-data done ===" >> "$LOG"
+echo "=== alioth_ack618 runtime post-fs-data done ===" >> "$LOG"

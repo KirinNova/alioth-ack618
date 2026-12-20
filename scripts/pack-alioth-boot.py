@@ -14,6 +14,11 @@ Supports two modes (100% Magisk-free, strictly SELinux Enforcing):
 
 The optional --base-vendor-boot output updates the vendor_boot DTB while keeping
 the stock vendor ramdisk and cmdline.
+
+Standalone mode requires the stock boot ramdisk to contain /init and refuses to
+produce an image whose payload could never execute.  When a cross compiler is
+available the static init wrapper is always rebuilt from its .c source instead
+of trusting a possibly stale committed binary.
 """
 import argparse
 import gzip
@@ -116,20 +121,20 @@ def inject_standalone_payload(ramdisk, payload_dir, init_wrap_path, kgsl_ko_path
         raise SystemExit(f"Standalone payload directory not found: {payload_dir}")
     init_wrap = Path(init_wrap_path)
     init_wrap_src = init_wrap.with_suffix(".c")
-    if init_wrap_src.is_file() and (
-        not init_wrap.is_file() or init_wrap_src.stat().st_mtime > init_wrap.stat().st_mtime
-    ):
-        cc = shutil.which("aarch64-linux-gnu-gcc")
-        if cc:
-            print(f"[INFO] Rebuilding {init_wrap} from newer {init_wrap_src} via {cc}")
-            subprocess.run(
-                [cc, "-O2", "-Wall", "-Wextra", "-Werror", "-static", "-s",
-                 "-o", str(init_wrap), str(init_wrap_src)],
-                check=True,
-            )
-        else:
-            print(f"WARN: {init_wrap_src} is newer than {init_wrap} and aarch64-linux-gnu-gcc is not installed; "
-                  "using existing precompiled binary.", file=sys.stderr)
+    cc = shutil.which("aarch64-linux-gnu-gcc")
+    if init_wrap_src.is_file() and cc:
+        # A Git checkout can give both files the same mtime, so do not rely
+        # on the timestamp: rebuild whenever the compiler is available.
+        print(f"[INFO] Rebuilding {init_wrap} from {init_wrap_src} via {cc}")
+        subprocess.run(
+            [cc, "-O2", "-Wall", "-Wextra", "-Werror", "-static", "-s",
+             "-o", str(init_wrap), str(init_wrap_src)],
+            check=True,
+        )
+    elif init_wrap_src.is_file():
+        print("WARN: aarch64-linux-gnu-gcc is not installed; using the committed "
+              "init-wrap binary (rebuild it before release if the .c changed)",
+              file=sys.stderr)
     if not init_wrap.is_file():
         raise SystemExit(f"Static ARM64 init wrapper not found: {init_wrap}")
     wrap_bytes = init_wrap.read_bytes()
@@ -164,14 +169,14 @@ def inject_standalone_payload(ramdisk, payload_dir, init_wrap_path, kgsl_ko_path
         cleaned.append(e)
 
     if not renamed and not has_stock_init:
-        print("NOTE: stock boot v3 ramdisk has no /init (vendor_boot carries /init); "
-              "staging /alioth_payload without wrapping /init.", file=sys.stderr)
-    else:
-        cleaned.append({
-            "name": "init", "data": wrap_bytes, "mode": stat.S_IFREG | 0o755,
-            "uid": 0, "gid": 0, "nlink": 1, "mtime": 0,
-            "devmaj": 0, "devmin": 0, "rdevmaj": 0, "rdevmin": 0,
-        })
+        raise SystemExit(
+            "ERROR: stock boot v3 ramdisk has no /init (vendor_boot carries it?); "
+            "the standalone payload cannot run without wrapping /init")
+    cleaned.append({
+        "name": "init", "data": wrap_bytes, "mode": stat.S_IFREG | 0o755,
+        "uid": 0, "gid": 0, "nlink": 1, "mtime": 0,
+        "devmaj": 0, "devmin": 0, "rdevmaj": 0, "rdevmin": 0,
+    })
 
     if kgsl_bytes is not None:
         cleaned.append({
@@ -205,7 +210,7 @@ def inject_standalone_payload(ramdisk, payload_dir, init_wrap_path, kgsl_ko_path
             arc = "alioth_payload/" + rel
             ensure_dir(os.path.dirname(arc))
             mode = stat.S_IFREG | (src.stat().st_mode & 0o777)
-            if fname.endswith(".sh") or fname == "alioth-vibrator-hal":
+            if fname.endswith(".sh"):
                 mode = stat.S_IFREG | 0o755
             cleaned.append({
                 "name": arc, "data": src.read_bytes(), "mode": mode,
@@ -319,6 +324,9 @@ def main():
     ap.add_argument("--out-boot", "-o", default="boot-alioth-ack618.img")
     ap.add_argument("--out-vendor-boot", default="vendor_boot-alioth-ack618.img")
     args = ap.parse_args()
+
+    if args.kgsl_ko and not args.standalone_payload:
+        raise SystemExit("--kgsl-ko is only embedded with --standalone-payload")
 
     base = read_boot_v3(args.base_boot)
     kernel = Path(args.kernel).read_bytes()

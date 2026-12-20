@@ -215,6 +215,13 @@ static void mkdir_p(const char *path, mode_t mode)
 	mkdir(tmp, mode);
 }
 
+static int path_is_real_dir(const char *path)
+{
+	struct stat st;
+
+	return lstat(path, &st) == 0 && S_ISDIR(st.st_mode);
+}
+
 static int write_all_file(const char *dst, const uint8_t *data, size_t size, mode_t mode)
 {
 	char parent[1024];
@@ -226,7 +233,7 @@ static int write_all_file(const char *dst, const uint8_t *data, size_t size, mod
 		*slash = '\0';
 		mkdir_p(parent, 0755);
 	}
-	int fd = open(dst, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, mode);
+	int fd = open(dst, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC | O_NOFOLLOW, mode);
 	if (fd < 0)
 		return -1;
 	size_t off = 0;
@@ -360,7 +367,7 @@ static void stage_worker(int notify_fd)
 	snprintf(p_mnt, sizeof(p_mnt), "%s/1/ns/mnt", proc_base);
 	snprintf(p_root, sizeof(p_root), "%s/1/root", proc_base);
 
-	kmsg_log("v12 started: files=%zu pre_drop=%d uid=%u", g_file_count, pre_drop, (unsigned)getuid());
+	kmsg_log("v13 started: files=%zu pre_drop=%d uid=%u", g_file_count, pre_drop, (unsigned)getuid());
 
 	/*
 	 * Detect SELinux policy load via /p/self/attr/current ("u:r:kernel:s0").
@@ -445,11 +452,11 @@ static void stage_worker(int notify_fd)
 		setns_rc = setns(mnt_fd, CLONE_NEWNS);
 		close(mnt_fd);
 	}
-	/* setns(CLONE_NEWNS) already resets root/cwd to PID 1's namespace root */
-	if (setns_rc == 0 && access("/data/adb", F_OK) == 0) {
-		if (root_fd >= 0)
-			close(root_fd);
-	} else if (root_fd >= 0) {
+	/*
+	 * setns(CLONE_NEWNS) changes the mount namespace but not the process
+	 * root or cwd.  Always switch to PID 1's root explicitly.
+	 */
+	if (root_fd >= 0) {
 		if (fchdir(root_fd) != 0 || chroot(".") != 0 || chdir("/") != 0) {
 			kmsg_log("chroot via root_fd failed errno=%d (setns_rc=%d)", errno, setns_rc);
 			close(root_fd);
@@ -472,7 +479,7 @@ static void stage_worker(int notify_fd)
 	FILE *ef = fopen(EARLY_LOG, "w");
 	if (ef) {
 		chmod(EARLY_LOG, 0644);
-		fprintf(ef, "v12 escalated=%d setns_rc=%d uid=%u before=%s after=%s fd=%d ioctl=%d(err=%d)\n",
+		fprintf(ef, "v13 escalated=%d setns_rc=%d uid=%u before=%s after=%s fd=%d ioctl=%d(err=%d)\n",
 			escalated, setns_rc, (unsigned)getuid(), before, after, ksu_fd, r2, e2);
 		fclose(ef);
 	}
@@ -487,13 +494,22 @@ static void stage_worker(int notify_fd)
 	FILE *logf = fopen(WRAP_LOG, "w");
 	if (logf) {
 		chmod(WRAP_LOG, 0644);
-		fprintf(logf, "=== alioth-init-wrap v12 (BakaSU Enforcing, chroot-isolated) ===\n");
+		fprintf(logf, "=== alioth-init-wrap v13 (BakaSU Enforcing, chroot-isolated) ===\n");
 		fprintf(logf, "escalated=%d setns_rc=%d uid=%u before=%s after=%s fd=%d ioctl=%d(err=%d)\n",
 			escalated, setns_rc, (unsigned)getuid(), before, after, ksu_fd, r2, e2);
 		fflush(logf);
 	}
 
 	mkdir_p(TARGET_ROOT, 0755);
+	if (!path_is_real_dir(TARGET_ROOT)) {
+		kmsg_log("refusing staging root %s: not a real directory", TARGET_ROOT);
+		if (logf) {
+			fprintf(logf, "refusing staging root %s: not a real directory\n", TARGET_ROOT);
+			fclose(logf);
+		}
+		_exit(0);
+	}
+
 	size_t written = 0;
 	int first_err = 0;
 	for (size_t i = 0; i < g_file_count; i++) {
@@ -512,6 +528,22 @@ static void stage_worker(int notify_fd)
 		fprintf(logf, "staged %zu/%zu files into %s (first_err=%d)\n",
 			written, g_file_count, TARGET_ROOT, first_err);
 		fflush(logf);
+	}
+
+	/*
+	 * A failed/rejected write may have left a stale file at the destination.
+	 * Running payload from a partially staged tree would execute stale code,
+	 * so skip every payload action for this boot.
+	 */
+	if (first_err) {
+		kmsg_log("staging incomplete (first_err=%d); payload execution skipped", first_err);
+		if (logf) {
+			fprintf(logf, "staging incomplete (first_err=%d); payload execution skipped\n",
+				first_err);
+			fprintf(logf, "=== alioth-init-wrap v13 aborted before payload ===\n");
+			fclose(logf);
+		}
+		_exit(0);
 	}
 
 	/*
@@ -611,7 +643,7 @@ static void stage_worker(int notify_fd)
 	}
 
 	if (logf) {
-		fprintf(logf, "=== alioth-init-wrap v12 done ===\n");
+		fprintf(logf, "=== alioth-init-wrap v13 done ===\n");
 		fclose(logf);
 		chmod(WRAP_LOG, 0644);
 	}
@@ -643,7 +675,9 @@ int main(int argc, char **argv)
 {
 	load_alioth_kgsl();
 	int pipefd[2];
-	if (pipe(pipefd) == 0) {
+	if (pipe(pipefd) != 0) {
+		kmsg_log("pipe failed errno=%d", errno);
+	} else {
 		pid_t pid = fork();
 		if (pid == 0) {
 			close(pipefd[0]);
@@ -659,6 +693,7 @@ int main(int argc, char **argv)
 			}
 			close(pipefd[0]);
 		} else {
+			kmsg_log("fork failed errno=%d", errno);
 			close(pipefd[0]);
 			close(pipefd[1]);
 		}

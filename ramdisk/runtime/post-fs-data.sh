@@ -1,5 +1,7 @@
 #!/system/bin/sh
-# Redmi K40 (alioth / SM8250-AC) ACK 6.18 embedded ramdisk post-fs-data script
+# Redmi K40 (alioth / SM8250-AC) ACK 6.18 runtime post-fs-data script
+# Shared by ramdisk/runtime/ and bakasu-module/; keep both copies identical
+# (scripts/check-repo.sh verifies this before every build).
 # Architecture: out-of-tree ext-kgsl (/dev/kgsl-3d0) + stock Adreno EGL/Vulkan +
 #               stock QCOM SDM Composer (SDE compat layer in msm_drm).
 # 100% Magisk-free & strictly SELinux Enforcing.
@@ -40,7 +42,7 @@ set_ro_prop() {
     fi
 }
 
-# Clean up any leftover persist.graphics.egl from earlier Turnip/ANGLE experiments
+# Clear any stale graphics EGL property from an earlier boot image
 if [ -n "$RESETPROP" ]; then
     "$RESETPROP" -p -d persist.graphics.egl 2>/dev/null || true
 fi

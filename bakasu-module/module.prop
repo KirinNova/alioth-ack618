@@ -1,6 +1,6 @@
 id=alioth_ack618_gfx
-name=Alioth ACK 6.18 BakaSU System & Mainline DRM Stack
-version=v1.6-bakasu-enforcing
-versionCode=160
+name=Alioth ACK 6.18 Runtime Payload
+version=v2.0-bakasu-enforcing
+versionCode=200
 author=KirinNova
-description=100% Magisk-free BakaSU/KernelSU module for Redmi K40 (alioth) ACK 6.18 on HyperOS 4: strictly SELinux Enforcing (sepolicy.rule), direct ELF HWC3-DRM + 28 patchelf APEX libs (incl. libapexsupport.so), Mesa Turnip MSM, and full K40 firmware/HAL/audio bring-up.
+description=Runtime-only BakaSU/KernelSU payload for Redmi K40 (alioth) ACK 6.18 on HyperOS 4: SELinux Enforcing rules, device-node labels, FastRPC/audio/USB tuning. It does not load ext-kgsl; /dev/kgsl-3d0 requires the zero-module boot image with alioth-init-wrap.
