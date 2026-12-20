@@ -118,6 +118,36 @@ static int ams667xx01_get_current_mode(struct ams667xx01 *ctx)
 }
 
 /*
+ * Official Xiaomi K40 (k11a-38-08-0a-dsc-cmd) sends every 2-byte vendor DCS
+ * command as MIPI_DSI_DCS_LONG_WRITE (0x39), never SHORT_WRITE_PARAM (0x15).
+ * Matches psyche_dcs_vendor_write2() in panel-psyche-l3a.c.
+ */
+static void alioth_dcs_write2(struct mipi_dsi_multi_context *ctx,
+			      u8 cmd, u8 val)
+{
+	struct mipi_dsi_device *dsi = ctx->dsi;
+	const u8 payload[] = { cmd, val };
+	struct mipi_dsi_msg msg = {
+		.channel = dsi->channel,
+		.type = MIPI_DSI_DCS_LONG_WRITE,
+		.flags = (dsi->mode_flags & MIPI_DSI_MODE_LPM) ? MIPI_DSI_MSG_USE_LPM : 0,
+		.tx_buf = payload,
+		.tx_len = sizeof(payload),
+	};
+	ssize_t ret;
+
+	if (ctx->accum_err)
+		return;
+
+	ret = dsi->host->ops->transfer(dsi->host, &msg);
+	if (ret < 0) {
+		dev_err(&dsi->dev, "AMS667XX01 DCS 0x%02x 0x%02x failed: %zd\n",
+			cmd, val, ret);
+		ctx->accum_err = ret;
+	}
+}
+
+/*
  * Official Xiaomi K40 (k11a-38-08-0a-dsc-cmd) qcom,mdss-dsi-timing-switch-command:
  *   60 Hz: 0x60=0x00, 0xd1=0x2e, post-delay 17 ms
  *   90 Hz: 0x60=0x10, 0xd1=0x6e, post-delay 9 ms
@@ -161,12 +191,14 @@ static int ams667xx01_apply_fps_locked(struct ams667xx01 *ctx, u32 fps,
 		ret = msm_dsi_host_cmd_tx_batch(ctx->dsi->host, msgs,
 						ARRAY_SIZE(msgs));
 	} else {
-		struct mipi_dsi_multi_context dsi_ctx = { .dsi = ctx->dsi };
+		for (i = 0; i < ARRAY_SIZE(msgs); i++) {
+			ssize_t rc = ctx->dsi->host->ops->transfer(ctx->dsi->host, &msgs[i]);
 
-		for (i = 0; i < ARRAY_SIZE(payload) && !dsi_ctx.accum_err; i++)
-			mipi_dsi_dcs_write_buffer_multi(&dsi_ctx, payload[i],
-							lens[i]);
-		ret = dsi_ctx.accum_err;
+			if (rc < 0) {
+				ret = rc;
+				break;
+			}
+		}
 	}
 
 	if (!ret) {
@@ -230,8 +262,8 @@ static int alioth_init_sequence(struct ams667xx01 *ctx)
 
 	mipi_dsi_dcs_exit_sleep_mode_multi(&dsi_ctx);
 	mipi_dsi_usleep_range(&dsi_ctx, 10000, 11000);
-	mipi_dsi_dcs_set_tear_on_multi(&dsi_ctx, MIPI_DSI_DCS_TEAR_MODE_VBLANK);
-	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0x9d, 0x01);
+	alioth_dcs_write2(&dsi_ctx, MIPI_DCS_SET_TEAR_ON, MIPI_DSI_DCS_TEAR_MODE_VBLANK);
+	alioth_dcs_write2(&dsi_ctx, 0x9d, 0x01);
 	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0x9e,
 					 0x11, 0x00, 0x00, 0x89, 0x30, 0x80, 0x09,
 					 0x60, 0x04, 0x38, 0x00, 0x08, 0x02, 0x1c,
@@ -255,33 +287,33 @@ static int alioth_init_sequence(struct ams667xx01 *ctx)
 	mipi_dsi_dcs_set_column_address_multi(&dsi_ctx, 0x0000, 0x0437);
 	mipi_dsi_dcs_set_page_address_multi(&dsi_ctx, 0x0000, 0x095f);
 	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xf0, 0x5a, 0x5a);
-	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xb0, 0x01);
-	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xb7, 0x4f);
+	alioth_dcs_write2(&dsi_ctx, 0xb0, 0x01);
+	alioth_dcs_write2(&dsi_ctx, 0xb7, 0x4f);
 	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xf0, 0xa5, 0xa5);
 	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xf0, 0x5a, 0x5a);
-	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xb0, 0x02);
+	alioth_dcs_write2(&dsi_ctx, 0xb0, 0x02);
 	if (cur_vrefresh == 120 || cur_vrefresh == 60) {
 		mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xec, 0x00, 0xc0, 0xc3, 0x43);
 	} else {
 		mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xec, 0x00, 0xc2, 0xc2, 0x42);
 	}
-	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xb0, 0x0d);
-	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xec, 0x19);
-	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xb0, 0x06);
+	alioth_dcs_write2(&dsi_ctx, 0xb0, 0x0d);
+	alioth_dcs_write2(&dsi_ctx, 0xec, 0x19);
+	alioth_dcs_write2(&dsi_ctx, 0xb0, 0x06);
 	if (cur_vrefresh == 120 || cur_vrefresh == 60) {
-		mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xe4, 0xd0);
+		alioth_dcs_write2(&dsi_ctx, 0xe4, 0xd0);
 	} else {
-		mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xe4, 0x10);
+		alioth_dcs_write2(&dsi_ctx, 0xe4, 0x10);
 	}
 	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xf0, 0xa5, 0xa5);
 	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xf0, 0x5a, 0x5a);
-	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xb0, 0x36);
-	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xd3, 0x0f);
-	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xf7, 0x03);
+	alioth_dcs_write2(&dsi_ctx, 0xb0, 0x36);
+	alioth_dcs_write2(&dsi_ctx, 0xd3, 0x0f);
+	alioth_dcs_write2(&dsi_ctx, 0xf7, 0x03);
 	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xf0, 0xa5, 0xa5);
 	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xf0, 0x5a, 0x5a);
 	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xfc, 0x5a, 0x5a);
-	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xb0, 0x01);
+	alioth_dcs_write2(&dsi_ctx, 0xb0, 0x01);
 	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xe4, 0xa6, 0x75, 0xa3);
 	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xe9,
 					 0x11, 0x75, 0xa6, 0x75, 0xa3, 0x8d, 0x06,
@@ -290,36 +322,35 @@ static int alioth_init_sequence(struct ams667xx01 *ctx)
 	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xf0, 0xa5, 0xa5);
 	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xf0, 0x5a, 0x5a);
 	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xdf, 0x83, 0x00, 0x10);
-	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xb0, 0x01);
-	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xe6, 0x01);
+	alioth_dcs_write2(&dsi_ctx, 0xb0, 0x01);
+	alioth_dcs_write2(&dsi_ctx, 0xe6, 0x01);
 	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xf0, 0xa5, 0xa5);
 	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xf0, 0x5a, 0x5a);
-	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xb0, 0x08);
-	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xd4, 0x05);
+	alioth_dcs_write2(&dsi_ctx, 0xb0, 0x08);
+	alioth_dcs_write2(&dsi_ctx, 0xd4, 0x05);
 	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xf0, 0xa5, 0xa5);
 	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xf0, 0x5a, 0x5a);
 	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xfc, 0x5a, 0x5a);
-	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xb0, 0x16);
+	alioth_dcs_write2(&dsi_ctx, 0xb0, 0x16);
 	if (cur_vrefresh == 120 || cur_vrefresh == 60) {
-		mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xd1, 0x2e);
+		alioth_dcs_write2(&dsi_ctx, 0xd1, 0x2e);
 	} else {
-		mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xd1, 0x6e);
+		alioth_dcs_write2(&dsi_ctx, 0xd1, 0x6e);
 	}
 	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xfc, 0xa5, 0xa5);
 	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xf0, 0xa5, 0xa5);
 	mipi_dsi_msleep(&dsi_ctx, 90);
 	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xf0, 0x5a, 0x5a);
-	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xb0, 0x06);
+	alioth_dcs_write2(&dsi_ctx, 0xb0, 0x06);
 	if (cur_vrefresh == 120 || cur_vrefresh == 60) {
-		mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xb7, 0x10);
+		alioth_dcs_write2(&dsi_ctx, 0xb7, 0x10);
 	} else {
-		mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xb7, 0x20);
+		alioth_dcs_write2(&dsi_ctx, 0xb7, 0x20);
 	}
-	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xb0, 0x05);
-	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xb7, 0x93);
+	alioth_dcs_write2(&dsi_ctx, 0xb0, 0x05);
+	alioth_dcs_write2(&dsi_ctx, 0xb7, 0x93);
 	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xf0, 0xa5, 0xa5);
-	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, MIPI_DCS_WRITE_CONTROL_DISPLAY,
-					 0x20);
+	alioth_dcs_write2(&dsi_ctx, MIPI_DCS_WRITE_CONTROL_DISPLAY, 0x20);
 	/* Match official k11a.dtsi: 0x51 0x00 0x00 before 0x29, 0x60 fps select after 0x29 */
 	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, MIPI_DCS_SET_DISPLAY_BRIGHTNESS,
 					 0x00, 0x00);
@@ -328,8 +359,34 @@ static int alioth_init_sequence(struct ams667xx01 *ctx)
 }
 
 static const struct drm_display_mode alioth_modes[] = {
+	/* timing@0: 60 Hz PREFERRED boot mode matching ABL cont_splash handoff & k11a.dtsi */
+	{
+		.clock = (1080 + 16 + 8 + 8) * (2400 + 600 + 32 + 560) * 60 / 1000,
+		.hdisplay = 1080,
+		.hsync_start = 1080 + 16,
+		.hsync_end = 1080 + 16 + 8,
+		.htotal = 1080 + 16 + 8 + 8,
+		.vdisplay = 2400,
+		.vsync_start = 2400 + 600,
+		.vsync_end = 2400 + 600 + 32,
+		.vtotal = 2400 + 600 + 32 + 560,
+		.type = DRM_MODE_TYPE_DRIVER | DRM_MODE_TYPE_PREFERRED,
+	},
+	/* timing@1: 90 Hz */
+	{
+		.clock = (1080 + 16 + 8 + 8) * (2400 + 300 + 16 + 280) * 90 / 1000,
+		.hdisplay = 1080,
+		.hsync_start = 1080 + 16,
+		.hsync_end = 1080 + 16 + 8,
+		.htotal = 1080 + 16 + 8 + 8,
+		.vdisplay = 2400,
+		.vsync_start = 2400 + 300,
+		.vsync_end = 2400 + 300 + 16,
+		.vtotal = 2400 + 300 + 16 + 280,
+		.type = DRM_MODE_TYPE_DRIVER,
+	},
 	/*
-	 * 120Hz preferred (command-mode virtual vertical porch: vbp+vpw = 36 > SM8250
+	 * timing@2: 120 Hz (command-mode virtual vertical porch: vbp+vpw = 36 > SM8250
 	 * min_prefill_lines = 35 so upstream dpu_plane.c does not apply a 35/16
 	 * (2.1875x) video-mode prefill bandwidth penalty that overflows max_bw_high).
 	 */
@@ -343,30 +400,6 @@ static const struct drm_display_mode alioth_modes[] = {
 		.vsync_start = 2400 + 12,
 		.vsync_end = 2400 + 12 + 12,
 		.vtotal = 2400 + 12 + 12 + 24,
-		.type = DRM_MODE_TYPE_DRIVER | DRM_MODE_TYPE_PREFERRED,
-	},
-	{
-		.clock = (1080 + 16 + 8 + 8) * (2400 + 600 + 32 + 560) * 60 / 1000,
-		.hdisplay = 1080,
-		.hsync_start = 1080 + 16,
-		.hsync_end = 1080 + 16 + 8,
-		.htotal = 1080 + 16 + 8 + 8,
-		.vdisplay = 2400,
-		.vsync_start = 2400 + 600,
-		.vsync_end = 2400 + 600 + 32,
-		.vtotal = 2400 + 600 + 32 + 560,
-		.type = DRM_MODE_TYPE_DRIVER,
-	},
-	{
-		.clock = (1080 + 16 + 8 + 8) * (2400 + 300 + 16 + 280) * 90 / 1000,
-		.hdisplay = 1080,
-		.hsync_start = 1080 + 16,
-		.hsync_end = 1080 + 16 + 8,
-		.htotal = 1080 + 16 + 8 + 8,
-		.vdisplay = 2400,
-		.vsync_start = 2400 + 300,
-		.vsync_end = 2400 + 300 + 16,
-		.vtotal = 2400 + 300 + 16 + 280,
 		.type = DRM_MODE_TYPE_DRIVER,
 	},
 };
@@ -476,9 +509,13 @@ static int ams667xx01_prepare(struct drm_panel *panel)
 	mutex_lock(&ctx->lock);
 	ctx->prepared = true;
 	ctx->splash_adopted = adopted_splash;
-	ctx->current_fps = adopted_splash ? 0 :
+	ctx->current_fps = adopted_splash ? 60 :
 		drm_mode_vrefresh(&ctx->desc->modes[ams667xx01_get_current_mode(ctx)]);
 	mutex_unlock(&ctx->lock);
+
+	if (!adopted_splash)
+		dev_info(dev, "AMS667XX01 full prepare complete (fps=%u)\n",
+			 ctx->current_fps);
 
 	return 0;
 
@@ -493,16 +530,23 @@ static int ams667xx01_enable(struct drm_panel *panel)
 	struct ams667xx01 *ctx = to_ams667xx01(panel);
 	struct mipi_dsi_device *dsi = ctx->dsi;
 	struct device *dev = &dsi->dev;
+	u32 want_fps = drm_mode_vrefresh(&ctx->desc->modes[ams667xx01_get_current_mode(ctx)]);
 	bool adopted;
 	int ret;
 
 	mutex_lock(&ctx->lock);
 	adopted = ctx->splash_adopted;
 	ctx->splash_adopted = false;
-	mutex_unlock(&ctx->lock);
-
-	if (adopted)
+	if (adopted) {
+		if (ctx->prepared && want_fps != ctx->current_fps) {
+			ret = ams667xx01_apply_fps_locked(ctx, want_fps, false);
+			dev_info(dev, "AMS667XX01 splash enable fps %uHz rc=%d\n",
+				 want_fps, ret);
+		}
+		mutex_unlock(&ctx->lock);
 		return 0;
+	}
+	mutex_unlock(&ctx->lock);
 
 	ret = mipi_dsi_dcs_set_display_on(dsi);
 	if (ret < 0) {
@@ -510,13 +554,12 @@ static int ams667xx01_enable(struct drm_panel *panel)
 		return ret;
 	}
 
-	/* Official k11a.dtsi sends 0x60 frequency select immediately after 0x29 */
+	/* Official k11a.dtsi sends 0x60 frequency select (0x39 LONG_WRITE) immediately after 0x29 */
 	{
 		struct mipi_dsi_multi_context dsi_ctx = { .dsi = dsi };
-		u32 fps = drm_mode_vrefresh(&ctx->desc->modes[ams667xx01_get_current_mode(ctx)]);
-		u8 fps_reg = (fps == 120 || fps == 90) ? 0x10 : 0x00;
+		u8 fps_reg = (want_fps == 120 || want_fps == 90) ? 0x10 : 0x00;
 
-		mipi_dsi_dcs_write_var_seq_multi(&dsi_ctx, 0x60, fps_reg);
+		alioth_dcs_write2(&dsi_ctx, 0x60, fps_reg);
 		if (dsi_ctx.accum_err)
 			dev_warn(dev, "AMS667XX01 post-0x29 0x60=%#x failed: %d\n",
 				 fps_reg, dsi_ctx.accum_err);
@@ -529,11 +572,13 @@ static int ams667xx01_enable(struct drm_panel *panel)
 		u16 br = backlight_get_brightness(ctx->panel.backlight);
 		if (!br)
 			br = 1023;
+		mutex_lock(&ctx->lock);
 		dsi->mode_flags &= ~MIPI_DSI_MODE_LPM;
 		mipi_dsi_dcs_set_display_brightness_large(dsi, br);
 		dsi->mode_flags |= MIPI_DSI_MODE_LPM;
+		mutex_unlock(&ctx->lock);
 		dev_info(dev, "AMS667XX01 enabled (fps=%u, bl=%u)\n",
-			 ctx->current_fps, br);
+			 want_fps, br);
 	}
 
 	return ret;
@@ -552,13 +597,14 @@ static int ams667xx01_disable(struct drm_panel *panel)
 
 	msleep(20);
 
-	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, MIPI_DCS_WRITE_CONTROL_DISPLAY, 0x20);
+	alioth_dcs_write2(&dsi_ctx, MIPI_DCS_WRITE_CONTROL_DISPLAY, 0x20);
 
 	ret = mipi_dsi_dcs_enter_sleep_mode(dsi);
 	if (ret < 0)
 		dev_err(panel->dev, "failed to enter sleep mode: %d\n", ret);
 
 	msleep(120);
+	dev_info(panel->dev, "AMS667XX01 disabled (rc=%d)\n", ret);
 
 	return ret;
 }
@@ -647,6 +693,7 @@ static int ams667xx01_bl_update_status(struct backlight_device *bl)
 				    brightness, ret);
 		return ret;
 	}
+	dev_info_ratelimited(&dsi->dev, "AMS667XX01 bl=%u\n", brightness);
 
 	return 0;
 }
