@@ -21,7 +21,7 @@ jobs:
 
     steps:
       - name: Checkout alioth-ack618
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Install build dependencies
         run: |
@@ -52,7 +52,7 @@ jobs:
           echo "sha=$sha" >> "$GITHUB_OUTPUT"
 
       - name: Restore ccache
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: ~/.cache/ccache
           key: ccache-alioth-psyche-kgsl-${{ hashFiles('alioth-ack618.fragment') }}
@@ -61,7 +61,7 @@ jobs:
 
       - name: Cache SM8250-AC ACK 6.18 (psyche + ext-kgsl + SDE) source tree
         id: cache-src
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: ${{ runner.temp }}/ack-6.18
           key: psyche-ack618-src-${{ steps.psyche.outputs.sha }}
@@ -94,7 +94,7 @@ jobs:
         run: bash scripts/build-ci.sh
 
       - name: Upload kernel, msm_kgsl.ko & DTB artifacts
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: alioth-ack618-${{ github.run_number }}
           path: |

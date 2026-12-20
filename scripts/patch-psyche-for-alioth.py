@@ -85,8 +85,15 @@ def patch_dpu_kms_alioth(src: Path) -> None:
         '\t\tret = psyche_attach_caps(dev, &conn->base, prop,\n'
         '\t\t\t\t\t of_machine_is_compatible("xiaomi,alioth") ?\n'
         '\t\t\t\t\t "display type=primary\\n"\n'
+        '\t\t\t\t\t "display config=single display\\n"\n'
+        '\t\t\t\t\t "panel name=xiaomi 38 08 0a cmd mode dsc dsi panel\\n"\n'
         '\t\t\t\t\t "panel mode=command\\n"\n'
-        '\t\t\t\t\t "panel name=xiaomi 38 08 0a cmd mode dsc dsi panel\\n" :\n'
+        '\t\t\t\t\t "qsync support=false\\n"\n'
+        '\t\t\t\t\t "dfps support=false\\n"\n'
+        '\t\t\t\t\t "panel orientation=none\\n"\n'
+        '\t\t\t\t\t "backlight type=dcs\\n"\n'
+        '\t\t\t\t\t "bit_depth=24\\n"\n'
+        '\t\t\t\t\t "partial_update_num_roi=0\\n" :\n'
         '\t\t\t\t\t "display type=primary\\n"\n'
         '\t\t\t\t\t "panel mode=command\\n"\n'
         '\t\t\t\t\t "panel name=xiaomi 42 02 0a cmd dsc dsi panel\\n");'
@@ -101,7 +108,7 @@ def patch_dpu_kms_alioth(src: Path) -> None:
         old_decl = '\tstruct drm_property *output_fence, *output_fence_offset;\n'
         new_decl = (
             '\tstruct drm_property *output_fence, *output_fence_offset;\n'
-            '\tstruct drm_property *bl_scale, *sv_bl_scale;\n'
+            '\tstruct drm_property *mode_prop, *bl_scale, *sv_bl_scale;\n'
             '\tstruct drm_property *hist_ctrl, *hist_irq;\n'
             '\tstatic const struct drm_prop_enum_list hist_modes[] = {\n'
             '\t\t{ 0, "hist_off" }, { 1, "hist_on" },\n'
@@ -119,13 +126,15 @@ def patch_dpu_kms_alioth(src: Path) -> None:
         )
         new_create = (
             old_create +
+            '\tmode_prop = drm_property_create(dev, DRM_MODE_PROP_BLOB | DRM_MODE_PROP_IMMUTABLE,\n'
+            '\t\t\t\t\t"mode_properties", 0);\n'
             '\tbl_scale = drm_property_create_range(dev, 0, "bl_scale", 0, 1024);\n'
             '\tsv_bl_scale = drm_property_create_range(dev, 0, "sv_bl_scale", 0, 65535);\n'
             '\thist_ctrl = drm_property_create_enum(dev, 0, "SDE_DSPP_HIST_CTRL_V1",\n'
             '\t\t\t\t\t     hist_modes, ARRAY_SIZE(hist_modes));\n'
             '\thist_irq = drm_property_create_range(dev, 0, "SDE_DSPP_HIST_IRQ_V1",\n'
             '\t\t\t\t\t     0, U16_MAX);\n'
-            '\tif (!bl_scale || !sv_bl_scale || !hist_ctrl || !hist_irq)\n'
+            '\tif (!mode_prop || !bl_scale || !sv_bl_scale || !hist_ctrl || !hist_irq)\n'
             '\t\treturn -ENOMEM;\n'
         )
         if old_create not in s:
@@ -137,6 +146,13 @@ def patch_dpu_kms_alioth(src: Path) -> None:
             '\t\tdrm_object_attach_property(&conn->base, retire_fence, 0);\n'
             '\t\tdrm_object_attach_property(&conn->base, bl_scale, 1024);\n'
             '\t\tdrm_object_attach_property(&conn->base, sv_bl_scale, 65535);\n'
+            '\t\tret = psyche_attach_caps(dev, &conn->base, mode_prop,\n'
+            '\t\t\t\t\t "mode_name=1080x2400\\n"\n'
+            '\t\t\t\t\t "bit_clk_rate=1030000000\\n"\n'
+            '\t\t\t\t\t "topology=sde_singlepipe\\n"\n'
+            '\t\t\t\t\t "partial_update_num_roi=0\\n");\n'
+            '\t\tif (ret)\n'
+            '\t\t\tbreak;\n'
         )
         if old_attach not in s:
             sys.exit(f"ERROR: retire_fence attach anchor not found in {p}")
@@ -172,7 +188,7 @@ def patch_dpu_kms_alioth(src: Path) -> None:
             '			  "max_bandwidth_low=%llu\\nmax_bandwidth_high=%llu\\n"\n'
             '			  "min_core_ib=%llu\\nmin_dram_ib=%llu\\n"\n'
             '			  "max_mdp_clk=%llu\\nqseed_type=qseed3lite\\n"\n'
-            '			  "core_ib_ff=1.1\\ncore_clk_ff=1.05\\n"\n'
+            '			  "core_ib_ff=6.0\\ncore_clk_ff=1.0\\n"\n'
             '			  "undersized_prefill_lines=2\\nmacrotile_prefill_lines=4\\n"\n'
             '			  "yuv_nv12_prefill_lines=8\\nlinear_prefill_lines=1\\n"\n'
             '			  "downscaling_prefill_lines=1\\nxtra_prefill_lines=2\\n"\n'
@@ -198,35 +214,91 @@ def patch_dpu_kms_alioth(src: Path) -> None:
 
 
 def patch_dpu_plane_caps_alioth(src: Path) -> None:
-    """Expose SM8250 per-pipe bandwidth limits in plane capabilities for SDM QoSImpl."""
+    """Expose UBWC (/5/1) format modifiers + SM8250 per-pipe bandwidth in plane capabilities (matches lmi_caps.h)."""
     p = src / "drivers/gpu/drm/msm/disp/dpu1/dpu_plane.c"
     s = p.read_text(encoding="utf-8")
-    if "max_per_pipe_bw=" in s:
-        print(f"Already patched {p} with per-pipe bandwidth caps")
+    if "max_per_pipe_bw=" in s and "dpu_plane_format_mod_supported(plane, f, mod)" in s:
+        print(f"Already patched {p} with UBWC modifiers and per-pipe bandwidth caps")
         return
 
-    old_sz = '\tsize_t len, size = 256 + (size_t)num_formats * 5;\n'
-    new_sz = '\tsize_t len, size = 512 + (size_t)num_formats * 5;\n'
-    old_caps = (
+    old_body = (
+        '\tunsigned int i;\n'
+        '\tsize_t len, size = 256 + (size_t)num_formats * 5;\n'
+        '\tchar *caps;\n'
+        '\tint ret;\n'
+        '\n'
+        '\tprop = drm_property_create(dev, DRM_MODE_PROP_BLOB | DRM_MODE_PROP_IMMUTABLE,\n'
+        '\t\t\t\t   "capabilities", 0);\n'
+        '\tif (!prop)\n'
+        '\t\treturn -ENOMEM;\n'
+        '\n'
+        '\tcaps = kmalloc(size, GFP_KERNEL);\n'
+        '\tif (!caps)\n'
+        '\t\treturn -ENOMEM;\n'
+        '\n'
+        '\tlen = scnprintf(caps, size, "pixel_formats=");\n'
+        '\tfor (i = 0; i < num_formats; i++) {\n'
+        '\t\tu32 f = formats[i];\n'
+        '\n'
+        '\t\tlen += scnprintf(caps + len, size - len, "%s%c%c%c%c", i ? " " : "",\n'
+        '\t\t\t\t f & 0xff, (f >> 8) & 0xff, (f >> 16) & 0xff, f >> 24);\n'
+        '\t}\n'
         '\tlen += scnprintf(caps + len, size - len,\n'
         '\t\t\t "\\nmax_linewidth=%u\\nmax_upscale=%u\\nmax_downscale=%u\\n%s",\n'
         '\t\t\t max_linewidth, max_upscale, max_downscale,\n'
         '\t\t\t is_vig ? "true_inline_rot_rev=256\\n" : "");\n'
+        '\tblob = drm_property_create_blob(dev, len, caps);\n'
     )
-    new_caps = (
+    new_body = (
+        '\tunsigned int i, j;\n'
+        '\tbool first = true;\n'
+        '\tsize_t len, size = PAGE_SIZE;\n'
+        '\tchar *caps;\n'
+        '\tint ret;\n'
+        '\n'
+        '\tprop = drm_property_create(dev, DRM_MODE_PROP_BLOB | DRM_MODE_PROP_IMMUTABLE,\n'
+        '\t\t\t\t   "capabilities", 0);\n'
+        '\tif (!prop)\n'
+        '\t\treturn -ENOMEM;\n'
+        '\n'
+        '\tcaps = kmalloc(size, GFP_KERNEL);\n'
+        '\tif (!caps)\n'
+        '\t\treturn -ENOMEM;\n'
+        '\n'
+        '\tlen = scnprintf(caps, size, "pixel_formats=");\n'
+        '\tfor (i = 0; i < num_formats; i++) {\n'
+        '\t\tu32 f = formats[i];\n'
+        '\n'
+        '\t\tfor (j = 0; j <= plane->modifier_count; j++) {\n'
+        '\t\t\tu64 mod = j ? plane->modifiers[j - 1] : DRM_FORMAT_MOD_LINEAR;\n'
+        '\n'
+        '\t\t\tif ((j && mod == DRM_FORMAT_MOD_LINEAR) ||\n'
+        '\t\t\t    !dpu_plane_format_mod_supported(plane, f, mod))\n'
+        '\t\t\t\tcontinue;\n'
+        '\t\t\tlen += scnprintf(caps + len, size - len, "%s%c%c%c%c",\n'
+        '\t\t\t\t\t first ? "" : " ",\n'
+        '\t\t\t\t\t f & 0xff, (f >> 8) & 0xff, (f >> 16) & 0xff, f >> 24);\n'
+        '\t\t\tif (mod)\n'
+        '\t\t\t\tlen += scnprintf(caps + len, size - len, "/%llX/%llX",\n'
+        '\t\t\t\t\t\t (unsigned long long)(mod >> 56),\n'
+        '\t\t\t\t\t\t (unsigned long long)(mod & ((1ULL << 56) - 1)));\n'
+        '\t\t\tfirst = false;\n'
+        '\t\t}\n'
+        '\t}\n'
         '\tlen += scnprintf(caps + len, size - len,\n'
         '\t\t\t "\\nmax_linewidth=%u\\nmax_upscale=%u\\nmax_downscale=%u\\n"\n'
+        '\t\t\t "max_horizontal_deci=0\\nmax_vertical_deci=0\\n"\n'
         '\t\t\t "max_per_pipe_bw=4400000000\\nmax_per_pipe_bw_high=5300000000\\n"\n'
         '\t\t\t "inverse_pma=1\\n%s",\n'
         '\t\t\t max_linewidth, max_upscale, max_downscale,\n'
         '\t\t\t is_vig ? "true_inline_rot_rev=256\\n" : "");\n'
+        '\tblob = drm_property_create_blob(dev, len + 1, caps);\n'
     )
-    if old_sz not in s or old_caps not in s:
+    if old_body not in s:
         sys.exit(f"ERROR: plane capabilities anchor not found in {p}")
-    s = s.replace(old_sz, new_sz, 1).replace(old_caps, new_caps, 1)
+    s = s.replace(old_body, new_body, 1)
     p.write_text(s, encoding="utf-8")
-    print(f"Patched {p} with SM8250 max_per_pipe_bw/max_per_pipe_bw_high")
-
+    print(f"Patched {p} with UBWC (/5/1) modifiers and SM8250 per-pipe bandwidth caps")
 
 def patch_kgsl_pm_balance(src: Path) -> None:
     """Fix pm_runtime_put() mismatch on kgsl_open() error path (matches lmi psyche-lmi.patch)."""
