@@ -819,6 +819,86 @@ def patch_dsi_host_alioth_slice_per_pkt(src: Path) -> None:
     print(f"Patched {dsi_c}: alioth DSC slice_per_pkt=2 (pkt_per_line=1, WC=1081)")
 
 
+
+def patch_dpu_crtc_alioth_dspp_bypass(src: Path) -> None:
+    """Bypass DPU DSPP hardware color pipeline writes on xiaomi,alioth by default.
+
+    Run #51 live diagnostics proved that AMS667XX01 backlight (bl=1000), CRTC/2-LM/
+    2-DSC/INTF1 frame flush (total_framecount=625, vsync=2059, underrun=0), and
+    early fbdev MI splash (before DSPP activation) all work, while the screen turns
+    pitch black immediately after userspace activates all 11 DSPP blocks (mask=0x7ff)
+    at 16.634s. Keep accepting SDE_DSPP_* properties in atomic_set_property so SDM
+    never errors out, but explicitly keep all DSPP hardware blocks disabled unless
+    msm.alioth_dspp_enable=1 is set.
+    """
+    crtc_c = src / "drivers/gpu/drm/msm/disp/dpu1/dpu_crtc.c"
+    cs = crtc_c.read_text(encoding="utf-8")
+    if "alioth_dspp_enable" in cs:
+        return
+
+    old_inc = '#include <linux/bits.h>\n'
+    new_inc = '#include <linux/bits.h>\n#include <linux/moduleparam.h>\n'
+
+    old_fn = 'static void _dpu_crtc_setup_cp_blocks(struct drm_crtc *crtc)\n'
+    new_fn = (
+        'static bool alioth_dspp_enable;\n'
+        'module_param_named(alioth_dspp_enable, alioth_dspp_enable, bool, 0644);\n'
+        'MODULE_PARM_DESC(alioth_dspp_enable, "Enable DPU DSPP hardware color pipeline on xiaomi,alioth");\n\n'
+        'static void _dpu_crtc_setup_cp_blocks(struct drm_crtc *crtc)\n'
+    )
+
+    old_loop = (
+        '\t\tif (psyche_mode && dspp_mask) {\n'
+        '\t\t\tfor (p = 0; p < PSYCHE_DSPP_PROP_MAX; p++) {\n'
+    )
+    new_loop = (
+        '\t\tif (psyche_mode && dspp_mask) {\n'
+        '\t\t\tif (of_machine_is_compatible("xiaomi,alioth") &&\n'
+        '\t\t\t    !alioth_dspp_enable) {\n'
+        '\t\t\t\tfor (p = 0; p < PSYCHE_DSPP_PROP_MAX; p++)\n'
+        '\t\t\t\t\tdpu_dspp_setup_psyche_feature(dspp, p, NULL, 0);\n'
+        '\t\t\t\tctl->ops.update_pending_flush_dspp(ctl,\n'
+        '\t\t\t\t\tdspp->idx, DPU_DSPP_PCC);\n'
+        '\t\t\t\tcontinue;\n'
+        '\t\t\t}\n'
+        '\t\t\tfor (p = 0; p < PSYCHE_DSPP_PROP_MAX; p++) {\n'
+    )
+
+    old_log = (
+        '\tif (psyche_mode && dspp_mask) {\n'
+        '\t\tdpu_crtc->psyche_dspp_restore = false;\n'
+        '\t\tpr_info_once("psyche: DPU DSPP hardware color pipeline active (mask=0x%x mixers=%u)\\n",\n'
+        '\t\t\t     dspp_mask, cstate->num_mixers);\n'
+        '\t}\n'
+    )
+    new_log = (
+        '\tif (psyche_mode && dspp_mask) {\n'
+        '\t\tdpu_crtc->psyche_dspp_restore = false;\n'
+        '\t\tif (of_machine_is_compatible("xiaomi,alioth") && !alioth_dspp_enable) {\n'
+        '\t\t\tpr_info_once("alioth: DSPP hardware color pipeline bypassed (mask=0x%x mixers=%u pcc=%zu gamut=%zu igc=%zu gc=%zu)\\n",\n'
+        '\t\t\t\t     dspp_mask, cstate->num_mixers,\n'
+        '\t\t\t\t     cstate->psyche_dspp_blobs[PSYCHE_DSPP_PCC_V4] ? cstate->psyche_dspp_blobs[PSYCHE_DSPP_PCC_V4]->length : 0,\n'
+        '\t\t\t\t     cstate->psyche_dspp_blobs[PSYCHE_DSPP_GAMUT_V4] ? cstate->psyche_dspp_blobs[PSYCHE_DSPP_GAMUT_V4]->length : 0,\n'
+        '\t\t\t\t     cstate->psyche_dspp_blobs[PSYCHE_DSPP_IGC_V3] ? cstate->psyche_dspp_blobs[PSYCHE_DSPP_IGC_V3]->length : 0,\n'
+        '\t\t\t\t     cstate->psyche_dspp_blobs[PSYCHE_DSPP_GC_V1] ? cstate->psyche_dspp_blobs[PSYCHE_DSPP_GC_V1]->length : 0);\n'
+        '\t\t} else {\n'
+        '\t\t\tpr_info_once("psyche: DPU DSPP hardware color pipeline active (mask=0x%x mixers=%u)\\n",\n'
+        '\t\t\t\t     dspp_mask, cstate->num_mixers);\n'
+        '\t\t}\n'
+        '\t}\n'
+    )
+
+    for name, anchor in [("inc", old_inc), ("fn", old_fn), ("loop", old_loop), ("log", old_log)]:
+        if anchor not in cs:
+            sys.exit(f"ERROR: dpu_crtc {name} anchor not found in {crtc_c}")
+    cs = cs.replace(old_inc, new_inc, 1)
+    cs = cs.replace(old_fn, new_fn, 1)
+    cs = cs.replace(old_loop, new_loop, 1)
+    cs = cs.replace(old_log, new_log, 1)
+    crtc_c.write_text(cs, encoding="utf-8")
+    print(f"Patched {crtc_c}: alioth DSPP bypass (default off, toggleable via msm.alioth_dspp_enable=1)")
+
+
 def main() -> None:
     if len(sys.argv) != 2:
         sys.exit(f"Usage: {sys.argv[0]} <kernel-src-dir>")
@@ -826,6 +906,7 @@ def main() -> None:
     patch_compat_guards(src)
     patch_dsi_phy_7nm_alioth(src)
     patch_dsi_host_alioth_slice_per_pkt(src)
+    patch_dpu_crtc_alioth_dspp_bypass(src)
     patch_dpu_kms_alioth(src)
     patch_dpu_plane_caps_alioth(src)
     patch_kgsl_pm_balance(src)
