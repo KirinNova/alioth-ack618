@@ -208,7 +208,14 @@ static int ams667xx01_seamless_set_fps_cb(u32 fps)
 		return 0;
 	}
 
-	ret = ams667xx01_apply_fps_locked(ctx, fps, true);
+	{
+		u32 prev_fps = ctx->current_fps;
+
+		ret = ams667xx01_apply_fps_locked(ctx, fps, true);
+		dev_info_ratelimited(&ctx->dsi->dev,
+				     "AMS667XX01 seamless fps %u -> %u rc=%d\n",
+				     prev_fps, fps, ret);
+	}
 	mutex_unlock(&ctx->lock);
 
 	return ret;
@@ -313,13 +320,9 @@ static int alioth_init_sequence(struct ams667xx01 *ctx)
 	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xf0, 0xa5, 0xa5);
 	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, MIPI_DCS_WRITE_CONTROL_DISPLAY,
 					 0x20);
-	if (cur_vrefresh == 120 || cur_vrefresh == 90) {
-		mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0x60, 0x10);
-	} else {
-		mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0x60, 0x00);
-	}
-	/* Panel uses big-endian 11-bit DCS 0x51 (mi,mdss-dsi-bl-dcs-big-endian-type) */
-	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, MIPI_DCS_SET_DISPLAY_BRIGHTNESS, 0x03, 0xff);
+	/* Match official k11a.dtsi: 0x51 0x00 0x00 before 0x29, 0x60 fps select after 0x29 */
+	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, MIPI_DCS_SET_DISPLAY_BRIGHTNESS,
+					 0x00, 0x00);
 
 	return dsi_ctx.accum_err;
 }
@@ -401,7 +404,6 @@ static int ams667xx01_prepare(struct drm_panel *panel)
 {
 	struct ams667xx01 *ctx = to_ams667xx01(panel);
 	struct device *dev = &ctx->dsi->dev;
-	struct drm_dsc_picture_parameter_set pps;
 	bool adopted_splash = false;
 	int ret;
 
@@ -463,20 +465,11 @@ static int ams667xx01_prepare(struct drm_panel *panel)
 			goto err_disable;
 		}
 
-		drm_dsc_pps_payload_pack(&pps, ctx->desc->dsc);
-
-		ret = mipi_dsi_picture_parameter_set(ctx->dsi, &pps);
-		if (ret < 0) {
-			dev_err(panel->dev, "failed to transmit PPS: %d\n", ret);
-			goto err_disable;
-		}
-
-		ret = mipi_dsi_compression_mode(ctx->dsi, true);
-		if (ret < 0) {
-			dev_err(dev, "failed to enable compression mode: %d\n", ret);
-			goto err_disable;
-		}
-
+		/*
+		 * Official k11a.dtsi configures DSC exclusively via Samsung DCS
+		 * 0x9d/0x9e inside alioth_init_sequence(); sending standard MIPI
+		 * 0x0A PPS / 0x07 compression_mode afterwards corrupts the DDIC.
+		 */
 		msleep(28);
 	}
 
@@ -517,9 +510,21 @@ static int ams667xx01_enable(struct drm_panel *panel)
 		return ret;
 	}
 
+	/* Official k11a.dtsi sends 0x60 frequency select immediately after 0x29 */
+	{
+		struct mipi_dsi_multi_context dsi_ctx = { .dsi = dsi };
+		u32 fps = drm_mode_vrefresh(&ctx->desc->modes[ams667xx01_get_current_mode(ctx)]);
+		u8 fps_reg = (fps == 120 || fps == 90) ? 0x10 : 0x00;
+
+		mipi_dsi_dcs_write_var_seq_multi(&dsi_ctx, 0x60, fps_reg);
+		if (dsi_ctx.accum_err)
+			dev_warn(dev, "AMS667XX01 post-0x29 0x60=%#x failed: %d\n",
+				 fps_reg, dsi_ctx.accum_err);
+	}
+
 	msleep(28);
 
-	/* Ensure panel backlight is visibly lit on early boot before userspace HAL attaches */
+	/* Ensure panel backlight is visibly lit on wake/early boot */
 	if (ctx->panel.backlight) {
 		u16 br = backlight_get_brightness(ctx->panel.backlight);
 		if (!br)
@@ -527,6 +532,8 @@ static int ams667xx01_enable(struct drm_panel *panel)
 		dsi->mode_flags &= ~MIPI_DSI_MODE_LPM;
 		mipi_dsi_dcs_set_display_brightness_large(dsi, br);
 		dsi->mode_flags |= MIPI_DSI_MODE_LPM;
+		dev_info(dev, "AMS667XX01 enabled (fps=%u, bl=%u)\n",
+			 ctx->current_fps, br);
 	}
 
 	return ret;
@@ -635,8 +642,11 @@ static int ams667xx01_bl_update_status(struct backlight_device *bl)
 	ret = mipi_dsi_dcs_set_display_brightness_large(dsi, brightness);
 	dsi->mode_flags |= MIPI_DSI_MODE_LPM;
 	mutex_unlock(&ctx->lock);
-	if (ret < 0)
+	if (ret < 0) {
+		dev_err_ratelimited(&dsi->dev, "AMS667XX01 bl=%u failed: %d\n",
+				    brightness, ret);
 		return ret;
+	}
 
 	return 0;
 }

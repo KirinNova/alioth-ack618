@@ -150,6 +150,14 @@ def patch_dpu_kms_alioth(src: Path) -> None:
             '\t\t\t\t\t "mode_name=1080x2400\\n"\n'
             '\t\t\t\t\t "bit_clk_rate=1100000000\\n"\n'
             '\t\t\t\t\t "topology=sde_singlepipe\\n"\n'
+            '\t\t\t\t\t "partial_update_num_roi=0\\n"\n'
+            '\t\t\t\t\t "mode_name=1080x2400\\n"\n'
+            '\t\t\t\t\t "bit_clk_rate=1100000000\\n"\n'
+            '\t\t\t\t\t "topology=sde_singlepipe\\n"\n'
+            '\t\t\t\t\t "partial_update_num_roi=0\\n"\n'
+            '\t\t\t\t\t "mode_name=1080x2400\\n"\n'
+            '\t\t\t\t\t "bit_clk_rate=1100000000\\n"\n'
+            '\t\t\t\t\t "topology=sde_singlepipe\\n"\n'
             '\t\t\t\t\t "partial_update_num_roi=0\\n");\n'
             '\t\tif (ret)\n'
             '\t\t\tbreak;\n'
@@ -695,11 +703,32 @@ def patch_dpu_e2big_diag(src: Path) -> None:
         crtc_c.write_text(cs, encoding="utf-8")
         print(f"Patched {crtc_c}: ratelimited -E2BIG diagnostics")
 
+def patch_dsi_phy_7nm_alioth(src: Path) -> None:
+    """Keep psyche cont_splash PHY handoff for alioth, but do NOT apply psyche L3A hardcoded PHY timings."""
+    p = src / "drivers/gpu/drm/msm/dsi/phy/dsi_phy_7nm.c"
+    s = p.read_text(encoding="utf-8")
+    bad_l3a = (
+        '\t} else if (!phy->id && ' + NEW_COMPAT + ' &&\n'
+        '\t\t   clk_req->bitclk_rate >= 1099999900 &&\n'
+    )
+    good_l3a = (
+        '\t} else if (!phy->id && ' + OLD_COMPAT + ' &&\n'
+        '\t\t   clk_req->bitclk_rate >= 1099999900 &&\n'
+    )
+    if bad_l3a in s:
+        s = s.replace(bad_l3a, good_l3a, 1)
+        p.write_text(s, encoding="utf-8")
+        print(f"Patched {p}: excluded psyche L3A hardcoded PHY timings for xiaomi,alioth")
+    elif good_l3a not in s:
+        sys.exit(f"ERROR: dsi_phy_7nm l3a_timing anchor not found in {p}")
+
+
 def main() -> None:
     if len(sys.argv) != 2:
         sys.exit(f"Usage: {sys.argv[0]} <kernel-src-dir>")
     src = Path(sys.argv[1])
     patch_compat_guards(src)
+    patch_dsi_phy_7nm_alioth(src)
     patch_dpu_kms_alioth(src)
     patch_dpu_plane_caps_alioth(src)
     patch_kgsl_pm_balance(src)
