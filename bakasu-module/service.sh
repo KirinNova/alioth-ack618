@@ -1,5 +1,7 @@
 #!/system/bin/sh
-# Redmi K40 (alioth / SM8250-AC) ACK 6.18 BakaSU/KernelSU late_start service script
+# Redmi K40 (alioth / SM8250-AC) ACK 6.18 runtime service script
+# Shared by ramdisk/runtime/ and bakasu-module/; keep both copies identical
+# (scripts/check-repo.sh verifies this before every build).
 # Runs on ACK 6.18 (ext-kgsl + stock SDM Composer). Preserves stock QTI/Xiaomi display services.
 
 # Guard: activate only on ACK 6.18 kernels
@@ -8,8 +10,11 @@ case "$(uname -r)" in
     *) exit 0 ;;
 esac
 
-LOG=/data/local/tmp/alioth_bakasu_service.log
-echo "=== alioth_ack618 BakaSU service.sh on $(uname -r) ===" > "$LOG"
+# Atomic single-run lock per boot (prevents double execution)
+mkdir /dev/.alioth_svc_lock 2>/dev/null || exit 0
+
+LOG=/data/local/tmp/alioth_runtime_svc.log
+echo "=== alioth_ack618 runtime service.sh on $(uname -r) ===" > "$LOG"
 chmod 0644 "$LOG" 2>/dev/null || true
 
 # Keep DWC3 USB runtime PM awake early so ADB stays connected during boot
@@ -33,16 +38,14 @@ done
 [ -w /dev/cpuctl/foreground/cpu.uclamp.latency_sensitive ] && echo 1 > /dev/cpuctl/foreground/cpu.uclamp.latency_sensitive 2>/dev/null || true
 [ -w /dev/cpuctl/background/cpu.uclamp.max ] && echo 50 > /dev/cpuctl/background/cpu.uclamp.max 2>/dev/null || true
 
-if [ -c /dev/adsprpc-smd ]; then
-    ln -sf /dev/adsprpc-smd /dev/sdsprpc-smd
-    chcon -h --reference=/dev/adsprpc-smd /dev/sdsprpc-smd 2>/dev/null || chcon -h u:object_r:qdsp_device:s0 /dev/sdsprpc-smd 2>/dev/null || true
-    chmod 0666 /dev/adsprpc-smd 2>/dev/null || true
-fi
-if [ -c /dev/fastrpc-cdsp ]; then
-    ln -sf /dev/fastrpc-cdsp /dev/cdsprpc-smd
-    chcon -h --reference=/dev/fastrpc-cdsp /dev/cdsprpc-smd 2>/dev/null || chcon -h u:object_r:qdsp_device:s0 /dev/cdsprpc-smd 2>/dev/null || true
-    chmod 0666 /dev/fastrpc-cdsp 2>/dev/null || true
-fi
+# Label the real per-domain FastRPC nodes. Never alias one DSP domain to another:
+# the 4.19 client opens adsprpc-smd/sdsprpc-smd/cdsprpc-smd by domain.
+for dev in adsprpc-smd adsprpc-smd-secure sdsprpc-smd sdsprpc-smd-secure \
+           cdsprpc-smd cdsprpc-smd-secure mdsprpc-smd mdsprpc-smd-secure; do
+    [ -c "/dev/$dev" ] || continue
+    chmod 0666 "/dev/$dev" 2>/dev/null || true
+    chcon u:object_r:qdsp_device:s0 "/dev/$dev" 2>/dev/null || true
+done
 
 if command -v tinymix >/dev/null 2>&1; then
     tinymix 'LCV DSP1 Preload Switch' 1 2>>"$LOG" || true
@@ -58,4 +61,4 @@ fi
 # Re-assert DWC3 runtime PM awake after boot_completed so ADB stays connected
 keep_usb_awake
 
-echo "=== alioth_ack618 BakaSU service.sh done ===" >> "$LOG"
+echo "=== alioth_ack618 runtime service.sh done ===" >> "$LOG"
