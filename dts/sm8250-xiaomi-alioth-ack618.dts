@@ -911,7 +911,7 @@
 	status = "okay";
 };
 
-/* Adreno 650 GPU + GMU for out-of-tree ext-kgsl (msm.skip_gpu=1 keeps mainline adreno off) */
+/* Adreno 650 GPU + GMU for out-of-tree ext-kgsl (msm.skip_gpu=1 keeps the in-tree adreno driver off) */
 &gpu {
 	status = "okay";
 	qcom,chipid = <0x06050002>;
@@ -1843,6 +1843,23 @@
 	mode-recovery = <0x1>;
 	mode-bootloader = <0x2>;
 	mode-rtc = <0x3>;
+};
+
+/*
+ * SM8250's three GPI DMA controllers do not share the same EE register
+ * window.  The plain "qcom,sm8250-gpi-dma" compatible maps to offset 0, so
+ * bind the controllers to the offsets used by their hardware wrappers.
+ */
+&gpi_dma0 {
+	compatible = "qcom,sm8250-gpi-dma-0", "qcom,sdm845-gpi-dma";
+};
+
+&gpi_dma1 {
+	compatible = "qcom,sm8250-gpi-dma-1", "qcom,sdm845-gpi-dma";
+};
+
+&gpi_dma2 {
+	compatible = "qcom,sm8250-gpi-dma-1", "qcom,sdm845-gpi-dma";
 };
 
 /* Disable TrustZone XPU-locked crypto/DMA/RNG nodes (matches lmi-6.18 SM8250 fix) */

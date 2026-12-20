@@ -319,6 +319,10 @@ def patch_sde_property_handlers(src: Path) -> None:
             '\t\t\t\t\tconst struct drm_property *property)\n'
         )
         helper_code = (
+            '/*\n'
+            ' * Stock SDE only accepts the full-scale value here; the actual\n'
+            ' * brightness is still controlled through panel0-backlight.\n'
+            ' */\n'
             'static u32 alioth_fixed_scale(const struct drm_connector *connector,\n'
             '\t\t\t      const struct drm_property *property)\n'
             '{\n'
@@ -383,6 +387,10 @@ def patch_sde_property_handlers(src: Path) -> None:
             '\t\t}\n'
         )
         c_set_extra = (
+            '\t\t/*\n'
+            '\t\t * Histogram sampling is not wired yet; keep the requested\n'
+            '\t\t * value in atomic state so commits and read-back agree.\n'
+            '\t\t */\n'
             '\t\tif (of_machine_is_compatible("xiaomi,alioth")) {\n'
             '\t\t\tif (!strcmp(property->name, "SDE_DSPP_HIST_CTRL_V1")) {\n'
             '\t\t\t\tif (val > 1)\n'

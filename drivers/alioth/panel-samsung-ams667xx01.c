@@ -199,7 +199,7 @@ static int alioth_init_sequence(struct ams667xx01 *ctx)
 }
 
 static const struct drm_display_mode alioth_modes[] = {
-	/* 120Hz preferred (proven on alioth mainline, 322.4 MHz / 644.8 Mbps DSI bitclk) */
+	/* 120Hz preferred (stock timing; 322.4 MHz pixel clock / 644.8 Mbps DSI bit clock) */
 	{
 		.clock = (1080 + 16 + 8 + 8) * (2400 + 4 + 4 + 8) * 120 / 1000,
 		.hdisplay = 1080,
@@ -288,9 +288,7 @@ static int ams667xx01_prepare(struct drm_panel *panel)
 	ret = ctx->desc->init_sequence(ctx);
 	if (ret < 0) {
 		dev_err(dev, "Failed to initialize panel: %d\n", ret);
-		gpiod_set_value_cansleep(ctx->reset_gpio, 1);
-		regulator_bulk_disable(ARRAY_SIZE(ctx->supplies), ctx->supplies);
-		return ret;
+		goto err_disable;
 	}
 
 	drm_dsc_pps_payload_pack(&pps, ctx->desc->dsc);
@@ -298,13 +296,13 @@ static int ams667xx01_prepare(struct drm_panel *panel)
 	ret = mipi_dsi_picture_parameter_set(ctx->dsi, &pps);
 	if (ret < 0) {
 		dev_err(panel->dev, "failed to transmit PPS: %d\n", ret);
-		return ret;
+		goto err_disable;
 	}
 
 	ret = mipi_dsi_compression_mode(ctx->dsi, true);
 	if (ret < 0) {
 		dev_err(dev, "failed to enable compression mode: %d\n", ret);
-		return ret;
+		goto err_disable;
 	}
 
 	msleep(28);
@@ -314,6 +312,11 @@ static int ams667xx01_prepare(struct drm_panel *panel)
 	mutex_unlock(&ctx->lock);
 
 	return 0;
+
+err_disable:
+	gpiod_set_value_cansleep(ctx->reset_gpio, 1);
+	regulator_bulk_disable(ARRAY_SIZE(ctx->supplies), ctx->supplies);
+	return ret;
 }
 
 static int ams667xx01_enable(struct drm_panel *panel)

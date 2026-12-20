@@ -2,12 +2,13 @@
 # SPDX-License-Identifier: CC0-1.0
 """Add the sm8250 GPI DMA EE-offset variants to this tree's gpi driver.
 
-sm8250 has two GPI DMA controllers whose EE register windows do not start at
-the same place as the single "qcom,sm8250-gpi-dma" entry assumes.  Newer
-mainline carries "qcom,sm8250-gpi-dma-0" (ee_offset 0x1000) and
-"qcom,sm8250-gpi-dma-1" (ee_offset 0x6000); 6.12.94 only has the plain entry,
-whose match data is 0, so wrap1's ee_base is computed wrong and every GPI
-command goes unanswered:
+sm8250 has three GPI DMA controllers whose EE register windows do not start at
+the same place as the single "qcom,sm8250-gpi-dma" entry assumes.  The variants
+"qcom,sm8250-gpi-dma-0" (ee_offset 0x1000) and "qcom,sm8250-gpi-dma-1"
+(ee_offset 0x6000) are added below.  The alioth DTS binds gpi_dma0 to the -0
+variant and gpi_dma1/gpi_dma2 to the -1 variant; without that DT override the
+plain entry (match data 0) is used and wrap1's ee_base is computed wrong, so
+every GPI command goes unanswered:
 
     gpi a00000.dma-controller: cmd: EV ALLOCATE completion timeout:2
     gpi a00000.dma-controller: error alloc_ev_chan:-5

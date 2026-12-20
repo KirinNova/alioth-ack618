@@ -43,14 +43,27 @@ static int __init alioth_copy_fdt_properties(const void *source, int source_node
 static void __init alioth_strip_arg(char *buf, const char *needle)
 {
 	size_t nlen = strlen(needle);
-	char *p;
+	char *p = buf;
 
-	while ((p = strstr(buf, needle)) != NULL) {
+	while ((p = strstr(p, needle)) != NULL) {
+		char *start = p;
 		char *end = p + nlen;
 
+		/* Only match a complete, space-delimited token. */
+		if ((start != buf && start[-1] != ' ') ||
+		    (*end != '\0' && *end != ' ')) {
+			p += nlen;
+			continue;
+		}
 		while (*end == ' ')
 			end++;
-		memmove(p, end, strlen(end) + 1);
+		if (*end == '\0' && start != buf) {
+			/* Do not leave a trailing separator behind. */
+			while (start > buf && start[-1] == ' ')
+				start--;
+		}
+		memmove(start, end, strlen(end) + 1);
+		p = start;
 	}
 }
 

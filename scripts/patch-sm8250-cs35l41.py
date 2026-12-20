@@ -3,15 +3,23 @@
 Patch sound/soc/qcom/sm8250.c so TERTIARY_MI2S_RX configures ALL codec DAIs
 (dual CS35L41 stereo amps on Redmi K40 alioth) with DAI fmt + SCLK sysclk,
 preventing CS35L41 PLL lock timeout (Enable(1) failed: -110).
+
+Current psyche already contains equivalent code in that branch; the precise
+check below then reports that and leaves the source untouched.  The patch is
+retained for older psyche_refs where the branch still handles one codec DAI.
 """
+import re
 import sys
 from pathlib import Path
 
 p = Path(sys.argv[1])
 s = p.read_text()
 
-if "for_each_rtd_codec_dais(rtd, i, codec_dai)" in s:
-    print("sm8250.c already patched for multi-codec CS35L41 sysclk")
+# Only skip the TERTIARY_MI2S_RX startup block.  The macro also exists in
+# other cases, so a file-wide grep would silently skip the fix.
+tertiary = re.search(r"case TERTIARY_MI2S_RX:(?P<body>.*?)\bbreak;", s, re.S)
+if tertiary and "for_each_rtd_codec_dais(rtd, i, codec_dai)" in tertiary.group("body"):
+    print("sm8250.c already configures every codec DAI on TERTIARY_MI2S_RX")
     sys.exit(0)
 
 old = """\tcase TERTIARY_MI2S_RX:
