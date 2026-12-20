@@ -207,9 +207,33 @@ static int fastrpc_419_init_create_static(struct fastrpc_user *fl,
 	args[1].length = inbuf.namelen;
 	args[1].fd = -1;
 
-	if (fl->cctx->remote_heap_addr && fl->cctx->remote_heap_size) {
-		pages[0].addr = fl->cctx->remote_heap_addr;
-		pages[0].size = fl->cctx->remote_heap_size;
+	if (!fl->cctx->remote_heap && init->memlen) {
+		err = fastrpc_remote_heap_alloc(fl, fl->sctx->dev, init->memlen,
+						&fl->cctx->remote_heap);
+		if (err) {
+			kfree(name);
+			kfree(args);
+			return err;
+		}
+		if (fl->cctx->vmcount) {
+			u64 src_perms = BIT(QCOM_SCM_VMID_HLOS);
+
+			err = qcom_scm_assign_mem(fl->cctx->remote_heap->phys,
+						  (u64)fl->cctx->remote_heap->size,
+						  &src_perms, fl->cctx->vmperms,
+						  fl->cctx->vmcount);
+			if (err) {
+				fastrpc_buf_free(fl->cctx->remote_heap);
+				fl->cctx->remote_heap = NULL;
+				kfree(name);
+				kfree(args);
+				return err;
+			}
+		}
+	}
+	if (fl->cctx->remote_heap) {
+		pages[0].addr = fl->cctx->remote_heap->phys;
+		pages[0].size = fl->cctx->remote_heap->size;
 		inbuf.pageslen = 1;
 	}
 	args[2].ptr = (u64)(uintptr_t)pages;
