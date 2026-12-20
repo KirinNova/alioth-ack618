@@ -31,10 +31,33 @@ struct ams667xx01 {
 	struct regulator_bulk_data supplies[2];
 	struct gpio_desc *reset_gpio;
 	struct mutex lock;
+	u32 current_fps;
 	bool prepared;
 	bool cont_splash_done;
 	bool splash_adopted;
 };
+
+static struct ams667xx01 *g_alioth_panel_ctx;
+
+#if IS_ENABLED(CONFIG_DRM_MSM)
+extern void psyche_register_seamless_fps_ops(bool (*is_prepared)(void),
+					     int (*set_fps)(u32 fps));
+extern int msm_dsi_host_cmd_tx_batch(struct mipi_dsi_host *host,
+				     const struct mipi_dsi_msg *msgs,
+				     size_t count);
+#else
+static inline void psyche_register_seamless_fps_ops(bool (*is_prepared)(void),
+						    int (*set_fps)(u32 fps))
+{
+}
+
+static inline int msm_dsi_host_cmd_tx_batch(struct mipi_dsi_host *host,
+					    const struct mipi_dsi_msg *msgs,
+					    size_t count)
+{
+	return -EOPNOTSUPP;
+}
+#endif
 
 struct panel_desc {
 	unsigned int width_mm;
@@ -92,6 +115,103 @@ static int ams667xx01_get_current_mode(struct ams667xx01 *ctx)
 	}
 
 	return 0;
+}
+
+/*
+ * Official Xiaomi K40 (k11a-38-08-0a-dsc-cmd) qcom,mdss-dsi-timing-switch-command:
+ *   60 Hz: 0x60=0x00, 0xd1=0x2e, post-delay 17 ms
+ *   90 Hz: 0x60=0x10, 0xd1=0x6e, post-delay 9 ms
+ *  120 Hz: 0x60=0x10, 0xd1=0x2e, post-delay 0 ms
+ */
+static int ams667xx01_apply_fps_locked(struct ams667xx01 *ctx, u32 fps,
+				       bool seamless)
+{
+	const bool is_90 = (fps >= 85 && fps <= 95);
+	const bool is_high = (fps >= 85);
+	const u8 payload[][3] = {
+		{ 0x60, is_high ? 0x10 : 0x00 },
+		{ 0xf0, 0x5a, 0x5a },
+		{ 0xfc, 0x5a, 0x5a },
+		{ 0xb0, 0x16 },
+		{ 0xd1, is_90 ? 0x6e : 0x2e },
+		{ 0xfc, 0xa5, 0xa5 },
+		{ 0xf0, 0xa5, 0xa5 },
+	};
+	static const u8 lens[] = { 2, 3, 3, 2, 2, 3, 3 };
+	struct mipi_dsi_msg msgs[ARRAY_SIZE(payload)] = {};
+	unsigned long saved_flags;
+	unsigned int i;
+	int ret = 0;
+
+	if (!ctx->prepared)
+		return 0;
+
+	saved_flags = ctx->dsi->mode_flags;
+	ctx->dsi->mode_flags |= MIPI_DSI_MODE_LPM;
+
+	for (i = 0; i < ARRAY_SIZE(payload); i++) {
+		msgs[i].channel = ctx->dsi->channel;
+		msgs[i].type = MIPI_DSI_DCS_LONG_WRITE;
+		msgs[i].flags = MIPI_DSI_MSG_USE_LPM;
+		msgs[i].tx_buf = payload[i];
+		msgs[i].tx_len = lens[i];
+	}
+
+	if (IS_BUILTIN(CONFIG_DRM_MSM) && IS_ENABLED(CONFIG_DRM_MSM_DSI) && seamless) {
+		ret = msm_dsi_host_cmd_tx_batch(ctx->dsi->host, msgs,
+						ARRAY_SIZE(msgs));
+	} else {
+		struct mipi_dsi_multi_context dsi_ctx = { .dsi = ctx->dsi };
+
+		for (i = 0; i < ARRAY_SIZE(payload) && !dsi_ctx.accum_err; i++)
+			mipi_dsi_dcs_write_buffer_multi(&dsi_ctx, payload[i],
+							lens[i]);
+		ret = dsi_ctx.accum_err;
+	}
+
+	if (!ret) {
+		if (!is_high)
+			usleep_range(17000, 17500);
+		else if (is_90)
+			usleep_range(9000, 9500);
+		ctx->current_fps = !is_high ? 60 : (is_90 ? 90 : 120);
+	} else {
+		ctx->current_fps = 0;
+	}
+
+	ctx->dsi->mode_flags = saved_flags;
+	return ret;
+}
+
+static bool ams667xx01_is_prepared_cb(void)
+{
+	struct ams667xx01 *ctx = READ_ONCE(g_alioth_panel_ctx);
+
+	return ctx && READ_ONCE(ctx->prepared);
+}
+
+static int ams667xx01_seamless_set_fps_cb(u32 fps)
+{
+	struct ams667xx01 *ctx = READ_ONCE(g_alioth_panel_ctx);
+	int ret;
+
+	if (!ctx)
+		return -ENODEV;
+
+	mutex_lock(&ctx->lock);
+	if (!ctx->prepared) {
+		mutex_unlock(&ctx->lock);
+		return -ENODEV;
+	}
+	if (ctx->current_fps == fps) {
+		mutex_unlock(&ctx->lock);
+		return 0;
+	}
+
+	ret = ams667xx01_apply_fps_locked(ctx, fps, true);
+	mutex_unlock(&ctx->lock);
+
+	return ret;
 }
 
 static int alioth_init_sequence(struct ams667xx01 *ctx)
@@ -363,6 +483,8 @@ static int ams667xx01_prepare(struct drm_panel *panel)
 	mutex_lock(&ctx->lock);
 	ctx->prepared = true;
 	ctx->splash_adopted = adopted_splash;
+	ctx->current_fps = adopted_splash ? 0 :
+		drm_mode_vrefresh(&ctx->desc->modes[ams667xx01_get_current_mode(ctx)]);
 	mutex_unlock(&ctx->lock);
 
 	return 0;
@@ -441,6 +563,7 @@ static int ams667xx01_unprepare(struct drm_panel *panel)
 	mutex_lock(&ctx->lock);
 	ctx->prepared = false;
 	ctx->splash_adopted = false;
+	ctx->current_fps = 0;
 	mutex_unlock(&ctx->lock);
 
 	gpiod_set_value_cansleep(ctx->reset_gpio, 1);
@@ -594,6 +717,10 @@ static int ams667xx01_probe(struct mipi_dsi_device *dsi)
 		return dev_err_probe(dev, ret, "Failed to attach to DSI host\n");
 	}
 
+	WRITE_ONCE(g_alioth_panel_ctx, ctx);
+	psyche_register_seamless_fps_ops(ams667xx01_is_prepared_cb,
+					 ams667xx01_seamless_set_fps_cb);
+
 	return 0;
 }
 
@@ -601,6 +728,10 @@ static void ams667xx01_remove(struct mipi_dsi_device *dsi)
 {
 	struct ams667xx01 *ctx = mipi_dsi_get_drvdata(dsi);
 
+	if (READ_ONCE(g_alioth_panel_ctx) == ctx) {
+		psyche_register_seamless_fps_ops(NULL, NULL);
+		WRITE_ONCE(g_alioth_panel_ctx, NULL);
+	}
 	drm_panel_remove(&ctx->panel);
 }
 
