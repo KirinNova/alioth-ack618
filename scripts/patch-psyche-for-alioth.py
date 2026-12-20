@@ -152,8 +152,44 @@ def patch_dpu_kms_alioth(src: Path) -> None:
             sys.exit(f"ERROR: output_fence_offset attach anchor not found in {p}")
         s = s.replace(old_crtc_attach, new_crtc_attach, 1)
 
+    # 3. Expand CRTC capabilities blob with SM8250 DPU 6.0 mixer stages & bandwidth limits
+    #    (matches lmi kernel-6.18-main & K40 stock sde_crtc.c; fixes SDM Max Blending Stages=0,
+    #    Max Low/High Bw=0, QoSImpl bandwidth limit 0.000 -> BAD_DISPLAY black screen)
+    if "max_blendstages=" not in s:
+        old_buf = '	char caps[256];\n'
+        new_buf = '	char caps[512];\n'
+        old_scn = (
+            '		scnprintf(caps, sizeof(caps),\n'
+            '			  "max_mdp_clk=%llu\\nmax_linewidth=%u\\nqseed_type=qseed3lite\\nhw_version=%u\\n",\n'
+            '			  kms->perf.max_core_clk_rate,\n'
+            '			  kms->catalog->caps->max_mixer_width,\n'
+            '			  hw_rev);\n'
+        )
+        new_scn = (
+            '		scnprintf(caps, sizeof(caps),\n'
+            '			  "hw_version=%u\\nmax_linewidth=%u\\n"\n'
+            '			  "max_blendstages=%u\\nhas_src_split=%u\\n"\n'
+            '			  "max_bandwidth_low=%llu\\nmax_bandwidth_high=%llu\\n"\n'
+            '			  "min_core_ib=%llu\\nmin_dram_ib=%llu\\n"\n'
+            '			  "max_mdp_clk=%llu\\nqseed_type=qseed3lite\\n"\n'
+            '			  "min_prefill_lines=%u\\nnum_mnoc_ports=2\\naxi_bus_width=32\\n",\n'
+            '			  hw_rev,\n'
+            '			  kms->catalog->caps->max_mixer_width,\n'
+            '			  kms->catalog->caps->max_mixer_blendstages,\n'
+            '			  kms->catalog->caps->has_src_split,\n'
+            '			  kms->catalog->perf->max_bw_low * 1000ULL,\n'
+            '			  kms->catalog->perf->max_bw_high * 1000ULL,\n'
+            '			  kms->catalog->perf->min_core_ib * 1000ULL,\n'
+            '			  kms->catalog->perf->min_dram_ib * 1000ULL,\n'
+            '			  (unsigned long long)kms->perf.max_core_clk_rate,\n'
+            '			  kms->catalog->perf->min_prefill_lines);\n'
+        )
+        if old_buf not in s or old_scn not in s:
+            sys.exit(f"ERROR: CRTC capabilities blob anchor not found in {p}")
+        s = s.replace(old_buf, new_buf, 1).replace(old_scn, new_scn, 1)
+
     p.write_text(s, encoding="utf-8")
-    print(f"Patched {p} with alioth panel name and bl_scale/sv_bl_scale")
+    print(f"Patched {p} with alioth panel name, full SDM CRTC caps, and bl_scale/sv_bl_scale")
 
 
 def patch_kgsl_pm_balance(src: Path) -> None:
