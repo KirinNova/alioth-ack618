@@ -3,7 +3,7 @@
  * Awinic AW8697 Linear Resonant Actuator (LRA) Haptic Driver for Redmi K40 (alioth)
  * Supports real on-chip SRAM waveform playback (/vendor/firmware/aw8697_haptic.bin),
  * stock umi CONT mode tuning, awinic_haptic sysfs interface (for hoshikv-vibrator-rs /
- * ColorOS 17 Vibrator HAL), and Linux input FF support.
+ * HyperOS 4 Vibrator HAL), and Linux input FF support.
  */
 
 #include <linux/delay.h>

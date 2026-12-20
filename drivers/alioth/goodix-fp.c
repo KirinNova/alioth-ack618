@@ -1,11 +1,11 @@
 // SPDX-License-Identifier: GPL-2.0-only
 /*
- * Goodix Optical Fingerprint on Display (FOD) + Xiaomi Touch FOD bridge
+ * Goodix side fingerprint sensor + Xiaomi touch feature bridge
  * for Redmi K40 (alioth) on ACK 6.18.
  *
  * Exposes:
  *   - /dev/goodix_fp     (GF_IOC_* ioctls + Netlink 25 IRQ events)
- *   - /dev/xiaomi-touch  (0x5400 mode/value ioctl for fod-touchcmd)
+ *   - /dev/xiaomi-touch  (0x5400 mode/value ioctl for the stock touch HAL)
  */
 
 #include <linux/delay.h>
@@ -102,7 +102,7 @@ static void goodix_nl_recv(struct sk_buff *skb)
 	nlh = nlmsg_hdr(skb);
 	if (nlh->nlmsg_pid) {
 		WRITE_ONCE(g_fp->nl_pid, nlh->nlmsg_pid);
-		dev_info(g_fp->dev, "Goodix FOD netlink registered pid=%u\n", nlh->nlmsg_pid);
+		dev_info(g_fp->dev, "Goodix netlink registered pid=%u\n", nlh->nlmsg_pid);
 	}
 }
 
@@ -255,18 +255,15 @@ static const struct file_operations goodix_fops = {
  *     nr 3 = GET_MAX_VALUE (0x5403)
  *     nr 4 = GET_MIN_VALUE (0x5404)
  *     nr 5 = GET_DEF_VALUE (0x5405)
- *   Mode 14 = Touch_Doubletap_Mode -> wired into fts521 DT2W.
+ *   Mode 14 = Touch_Doubletap_Mode.  It is stored below for the stock HAL,
+ *   but this port has no implemented double-tap hook; do not pretend a
+ *   callback was invoked.
  */
 #define XIAOMI_TOUCH_MAGIC		'T'
 #define XIAOMI_TOUCH_DOUBLETAP_MODE	14
 #define XIAOMI_TOUCH_MODE_MAX		32
 
 static int xiaomi_touch_modes[XIAOMI_TOUCH_MODE_MAX];
-
-int __weak fts_umi_set_dt2w(bool enable)
-{
-	return 0;
-}
 
 static int xiaomi_touch_apply_mode(int mode, int val)
 {
@@ -276,9 +273,11 @@ static int xiaomi_touch_apply_mode(int mode, int val)
 	xiaomi_touch_modes[mode] = val;
 	pr_info("xiaomi-touch: set mode=%d val=%d\n", mode, val);
 
-	if (mode == XIAOMI_TOUCH_DOUBLETAP_MODE)
-		return fts_umi_set_dt2w(val != 0);
-
+	/*
+	 * DT2W (mode 14) is only recorded here.  The alioth touch driver
+	 * (FT8756) has no double-tap implementation, so do not pretend a
+	 * callback was invoked.
+	 */
 	return 0;
 }
 
@@ -288,7 +287,7 @@ static long xiaomi_touch_ioctl(struct file *filp, unsigned int cmd, unsigned lon
 	unsigned int nr = _IOC_NR(cmd);
 
 	if (_IOC_TYPE(cmd) != XIAOMI_TOUCH_MAGIC)
-		return 0;
+		return 0; /* older touch HALs probe unrelated command numbers */
 
 	if (!arg)
 		return -EINVAL;
@@ -320,7 +319,7 @@ static long xiaomi_touch_ioctl(struct file *filp, unsigned int cmd, unsigned lon
 			return -EFAULT;
 		return 0;
 	default:
-		return 0;
+		return 0; /* optional commands are ignored for the stock HAL */
 	}
 }
 
@@ -459,6 +458,7 @@ static int goodix_fp_probe(struct platform_device *pdev)
 			netlink_kernel_release(fp->nl_sk);
 		if (fp->vdd && fp->vdd_enabled)
 			regulator_disable(fp->vdd);
+		device_init_wakeup(&pdev->dev, false);
 		g_fp = NULL;
 		return ret;
 	}
@@ -470,7 +470,7 @@ static int goodix_fp_probe(struct platform_device *pdev)
 		dev_warn(&pdev->dev, "failed to register /dev/xiaomi-touch\n");
 
 	platform_set_drvdata(pdev, fp);
-	dev_info(&pdev->dev, "Goodix FOD ready (/dev/goodix_fp, nl=%d, irq=%d)\n",
+	dev_info(&pdev->dev, "Goodix fingerprint ready (/dev/goodix_fp, nl=%d, irq=%d)\n",
 		 NETLINK_GOODIX, fp->irq);
 	return 0;
 }

@@ -83,9 +83,10 @@ MODULE_PARM_DESC(debug, "dump raw SPI frames");
  * protocol correctly -- the frames are framed right and the CRC the
  * chip computes over its own reply matches ours -- but reports 0xef
  * from registers 0xA3 and 0x9F and a boot id of 0x56b2 rather than
- * 0x8756. FocalTech parts share the point report format, so the rest
- * of the driver may still fit. Off by default: a wrong guess here
- * reads a foreign register map.
+ * 0x8756.  That boot ID (and 0x8756) is accepted below.  This knob is
+ * only for other, unrecognised IDs: FocalTech parts share the point
+ * report format, so the rest of the driver may still fit.  It is off
+ * by default because a wrong guess here reads a foreign register map.
  */
 static bool ft8756_ignore_id;
 module_param_named(ignore_id, ft8756_ignore_id, bool, 0644);

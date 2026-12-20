@@ -29,15 +29,34 @@ jobs:
           sudo apt-get install -y \
             bc bison flex libssl-dev libelf-dev dwarves \
             cpio xz-utils lz4 zstd kmod ccache python3 \
-            clang lld llvm device-tree-compiler rsync curl ca-certificates
+            clang lld llvm device-tree-compiler rsync curl ca-certificates \
+            gcc-aarch64-linux-gnu libc6-dev-arm64-cross
+
+      - name: Check repository consistency
+        run: bash scripts/check-repo.sh
+
+      - name: Resolve psyche ref to a commit
+        id: psyche
+        env:
+          PSYCHE_REF: ${{ inputs.psyche_ref || '3d76c57d6d335e9c13b1efcba6882f262c2017ab' }}
+        run: |
+          if [[ "$PSYCHE_REF" =~ ^[0-9a-fA-F]{40}$ ]]; then
+            sha="$PSYCHE_REF"
+          else
+            sha="$(git ls-remote https://github.com/hanliu660-gif/android_kernel_xiaomi_psyche.git "$PSYCHE_REF" | awk 'NR==1 {print $1}')"
+          fi
+          if [ -z "$sha" ]; then
+            echo "ERROR: could not resolve psyche ref '$PSYCHE_REF'" >&2
+            exit 1
+          fi
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
 
       - name: Restore ccache
         uses: actions/cache@v4
         with:
           path: ~/.cache/ccache
-          key: ccache-alioth-psyche-kgsl-${{ hashFiles('alioth-ack618.fragment') }}-${{ github.sha }}
+          key: ccache-alioth-psyche-kgsl-${{ hashFiles('alioth-ack618.fragment') }}
           restore-keys: |
-            ccache-alioth-psyche-kgsl-${{ hashFiles('alioth-ack618.fragment') }}-
             ccache-alioth-psyche-kgsl-
 
       - name: Cache SM8250-AC ACK 6.18 (psyche + ext-kgsl + SDE) source tree
@@ -45,17 +64,17 @@ jobs:
         uses: actions/cache@v4
         with:
           path: ${{ runner.temp }}/ack-6.18
-          key: psyche-ack618-src-${{ inputs.psyche_ref || '3d76c57d6d335e9c13b1efcba6882f262c2017ab' }}
+          key: psyche-ack618-src-${{ steps.psyche.outputs.sha }}
 
       - name: Fetch SM8250-AC ACK 6.18 source (hanliu660-gif/android_kernel_xiaomi_psyche)
         if: steps.cache-src.outputs.cache-hit != 'true'
         env:
-          PSYCHE_REF: ${{ inputs.psyche_ref || '3d76c57d6d335e9c13b1efcba6882f262c2017ab' }}
+          PSYCHE_SHA: ${{ steps.psyche.outputs.sha }}
         run: |
           mkdir -p "$RUNNER_TEMP/ack-6.18"
           git -C "$RUNNER_TEMP/ack-6.18" init
           git -C "$RUNNER_TEMP/ack-6.18" remote add origin https://github.com/hanliu660-gif/android_kernel_xiaomi_psyche.git
-          git -C "$RUNNER_TEMP/ack-6.18" fetch --depth=1 origin "$PSYCHE_REF"
+          git -C "$RUNNER_TEMP/ack-6.18" fetch --depth=1 origin "$PSYCHE_SHA"
           git -C "$RUNNER_TEMP/ack-6.18" checkout --detach FETCH_HEAD
           git -C "$RUNNER_TEMP/ack-6.18" --no-pager log -1 --oneline
 

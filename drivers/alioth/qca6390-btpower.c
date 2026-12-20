@@ -83,6 +83,7 @@ static long btpower_ioctl(struct file *file, unsigned int cmd, unsigned long arg
 
 	default:
 		dev_dbg(ctx->dev, "Unhandled btpower ioctl 0x%x (arg=0x%lx)\n", cmd, arg);
+		/* The vendor BT HAL probes optional commands; ignore unimplemented ones. */
 		ret = 0;
 		break;
 	}

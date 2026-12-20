@@ -6,6 +6,9 @@ SRC="${SRC:?SRC must point to SM8250-AC ACK 6.18 kernel tree (psyche)}"
 OUT="${OUT:-$REPO_ROOT/out-ci}"
 DIST="${DIST:-$REPO_ROOT/dist}"
 DTS_DIR="$SRC/arch/arm64/boot/dts/qcom"
+EXPECTED_KERNEL_RELEASE="6.18.68-Ikun-KirinNova"
+# Known-good BakaSU commit from the successful build of this tree.
+BAKASU_REF="3048ad8f707e6b72bb9f49da910a1a8e703f085a"
 
 # Pin kernel release to exact 6.18.68-Ikun-KirinNova (no trailing '+' or git sha)
 # and stamp real build date/time (CST) instead of 1970 epoch.
@@ -157,8 +160,21 @@ python3 "$REPO_ROOT/scripts/patch-setup-fdt.py" "$SRC/arch/arm64/kernel/setup.c"
 echo "=== Applying SM8250 qcom-pon crash-to-bootloader failsafe ==="
 python3 "$REPO_ROOT/scripts/patch-qcom-pon-failsafe.py" "$SRC/drivers/power/reset/qcom-pon.c"
 
-echo "=== Integrating BakaSU (KernelSU downstream, Tracepoint Syscall Redirect hook) ==="
-(cd "$SRC" && curl -LSs "https://raw.githubusercontent.com/Baka-SU/BakaSU/main/kernel/setup.sh" | bash -s main)
+echo "=== Integrating BakaSU (KernelSU downstream, pinned $BAKASU_REF) ==="
+if [ -d "$SRC/KernelSU/.git" ]; then
+  # The cached clone may be left on the previous pinned commit; the upstream
+  # setup script runs 'git pull', which requires a branch, not a detached HEAD.
+  git -C "$SRC/KernelSU" checkout -f main 2>/dev/null || true
+fi
+bakasu_setup="$(mktemp)"
+trap 'rm -f "$bakasu_setup"' EXIT
+curl -LSsf "https://raw.githubusercontent.com/Baka-SU/BakaSU/$BAKASU_REF/kernel/setup.sh" -o "$bakasu_setup"
+( cd "$SRC" && bash "$bakasu_setup" "$BAKASU_REF" )
+got_bakasu="$(git -C "$SRC/KernelSU" rev-parse HEAD 2>/dev/null || true)"
+if [ "$got_bakasu" != "$BAKASU_REF" ]; then
+  echo "ERROR: BakaSU checkout is '$got_bakasu', expected '$BAKASU_REF'" >&2
+  exit 1
+fi
 
 echo "=== Staging built-in Adreno 650 & regulatory.db firmware into $SRC/firmware ==="
 mkdir -p "$SRC/firmware"
@@ -244,6 +260,12 @@ if [ "${DTB_ONLY:-0}" != "1" ]; then
   make -C "$SRC" O="$OUT" ARCH=arm64 "$LLVM_ARG" LLVM_IAS=1 "${LD_ARGS[@]}" \
     "$CC_ARG" "$HOSTCC_ARG" "${DIAG_KMSG_FLAG[@]}" \
     -j"$(nproc)" Image Image.gz modules
+  built_release="$(cat "$OUT/include/config/kernel.release" 2>/dev/null || true)"
+  if [ "$built_release" != "$EXPECTED_KERNEL_RELEASE" ]; then
+    echo "ERROR: kernel release is '$built_release', expected '$EXPECTED_KERNEL_RELEASE'" >&2
+    exit 1
+  fi
+  echo "Verified kernel release: $built_release"
   cp "$OUT/arch/arm64/boot/Image" "$DIST/Image-full"
   cp "$OUT/arch/arm64/boot/Image.gz" "$DIST/Image.gz"
   [ -f "$OUT/Module.symvers" ] && cp "$OUT/Module.symvers" "$DIST/Module.symvers"
@@ -268,7 +290,15 @@ if [ "${DTB_ONLY:-0}" != "1" ]; then
     echo "ERROR: msm_kgsl.ko has unexpected module dependencies: $KGSL_DEPS" >&2
     exit 1
   fi
-  echo "Verified msm_kgsl.ko: vermagic=$(modinfo -F vermagic "$DIST/msm_kgsl.ko") depends=(none)"
+  KGSL_VERMAGIC="$(modinfo -F vermagic "$DIST/msm_kgsl.ko" || true)"
+  case "$KGSL_VERMAGIC" in
+    "$EXPECTED_KERNEL_RELEASE"*) ;;
+    *)
+      echo "ERROR: msm_kgsl.ko vermagic '$KGSL_VERMAGIC' does not match '$EXPECTED_KERNEL_RELEASE'" >&2
+      exit 1
+      ;;
+  esac
+  echo "Verified msm_kgsl.ko: vermagic=$KGSL_VERMAGIC depends=(none)"
 
   echo "=== [3/3] Relinking Console simpledrm+fbcon Image (embedded hardened console DTB) ==="
   render_dtb_inc "$DIST/sm8250-xiaomi-alioth-ack618-console.dtb"

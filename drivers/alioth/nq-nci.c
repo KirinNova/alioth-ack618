@@ -231,6 +231,7 @@ static long nq_dev_ioctl(struct file *filp, unsigned int cmd, unsigned long arg)
 		return 0;
 
 	default:
+		/* Older vendor NFC HALs probe optional commands; keep them harmless. */
 		return 0;
 	}
 }
@@ -309,6 +310,8 @@ static void nq_remove(struct i2c_client *client)
 	struct nq_dev *nq = i2c_get_clientdata(client);
 
 	nq_disable_irq_nosync(nq);
+	nq->release_read = true;
+	wake_up_interruptible(&nq->read_wq);
 	misc_deregister(&nq->miscdev);
 	g_nq = NULL;
 }
