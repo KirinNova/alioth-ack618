@@ -723,12 +723,109 @@ def patch_dsi_phy_7nm_alioth(src: Path) -> None:
         sys.exit(f"ERROR: dsi_phy_7nm l3a_timing anchor not found in {p}")
 
 
+
+def patch_dsi_host_alioth_slice_per_pkt(src: Path) -> None:
+    """Fix DSC slice_per_pkt=2 framing for Redmi K40 (alioth, k11a-38-08-0a-dsc-cmd).
+
+    Mainline msm dsi_host.c hardcodes slice_per_pkt=1 (pkt_per_line=2, WC=541 for
+    1080px / 540px-slice). Official K40 k11a.dtsi sets qcom,mdss-dsc-slice-per-pkt=<2>,
+    requiring pkt_per_line=1 (PKT_PER_LINE=0), bytes_per_pkt=1080, WC=1081, while
+    STREAM0_SLICE_WIDTH remains slice_chunk_size=540 (matching QCOM 4.19 dsi_ctrl_hw_cmn.c).
+    """
+    dsi_c = src / "drivers/gpu/drm/msm/dsi/dsi_host.c"
+    ds = dsi_c.read_text(encoding="utf-8")
+    if "alioth DSC cmd timing:" in ds:
+        print(f"Already patched {dsi_c} for alioth slice_per_pkt=2")
+        return
+
+    old_upd = (
+        '\t/* first calculate dsc parameters and then program\n'
+        '\t * compress mode registers\n'
+        '\t */\n'
+        '\tslice_per_intf = dsc->slice_count;\n'
+        '\n'
+        '\ttotal_bytes_per_intf = dsc->slice_chunk_size * slice_per_intf;\n'
+        '\tbytes_per_pkt = dsc->slice_chunk_size; /* * slice_per_pkt; */\n'
+        '\n'
+        '\teol_byte_num = total_bytes_per_intf % 3;\n'
+        '\n'
+        '\t/*\n'
+        '\t * Typically, pkt_per_line = slice_per_intf * slice_per_pkt.\n'
+        '\t *\n'
+        '\t * Since the current driver only supports slice_per_pkt = 1,\n'
+        '\t * pkt_per_line will be equal to slice per intf for now.\n'
+        '\t */\n'
+        '\tpkt_per_line = slice_per_intf;\n'
+    )
+    new_upd = (
+        '\tu32 slice_per_pkt = 1;\n'
+        '\n'
+        '\t/*\n'
+        '\t * Redmi K40 (alioth, k11a-38-08-0a-dsc-cmd) packs both 540px slices\n'
+        '\t * into 1 DSI packet per line (qcom,mdss-dsc-slice-per-pkt = <2>).\n'
+        '\t */\n'
+        '\tif (of_machine_is_compatible("xiaomi,alioth") && dsc->slice_count == 2)\n'
+        '\t\tslice_per_pkt = 2;\n'
+        '\n'
+        '\t/* first calculate dsc parameters and then program\n'
+        '\t * compress mode registers\n'
+        '\t */\n'
+        '\tslice_per_intf = dsc->slice_count;\n'
+        '\n'
+        '\ttotal_bytes_per_intf = dsc->slice_chunk_size * slice_per_intf;\n'
+        '\tbytes_per_pkt = dsc->slice_chunk_size * slice_per_pkt;\n'
+        '\n'
+        '\teol_byte_num = total_bytes_per_intf % 3;\n'
+        '\n'
+        '\tpkt_per_line = slice_per_intf / slice_per_pkt;\n'
+        '\tif (slice_per_pkt > 1)\n'
+        '\t\tdev_info_once(&msm_host->pdev->dev,\n'
+        '\t\t\t      "alioth DSC cmd timing: slice_per_pkt=%u pkt_per_line=%u bytes_per_pkt=%u slice_w=%u\\n",\n'
+        '\t\t\t      slice_per_pkt, pkt_per_line, bytes_per_pkt, dsc->slice_chunk_size);\n'
+    )
+
+    old_wc = (
+        '\t\tif (!msm_host->dsc)\n'
+        '\t\t\twc = hdisplay * mipi_dsi_pixel_format_to_bpp(msm_host->format) / 8 + 1;\n'
+        '\t\telse\n'
+        '\t\t\t/*\n'
+        '\t\t\t * When DSC is enabled, WC = slice_chunk_size * slice_per_pkt + 1.\n'
+        '\t\t\t * Currently, the driver only supports default value of slice_per_pkt = 1\n'
+        '\t\t\t *\n'
+        '\t\t\t * TODO: Expand mipi_dsi_device struct to hold slice_per_pkt info\n'
+        '\t\t\t *       and adjust DSC math to account for slice_per_pkt.\n'
+        '\t\t\t */\n'
+        '\t\t\twc = msm_host->dsc->slice_chunk_size + 1;\n'
+    )
+    new_wc = (
+        '\t\tif (!msm_host->dsc) {\n'
+        '\t\t\twc = hdisplay * mipi_dsi_pixel_format_to_bpp(msm_host->format) / 8 + 1;\n'
+        '\t\t} else {\n'
+        '\t\t\tu32 slice_per_pkt = 1;\n'
+        '\n'
+        '\t\t\tif (of_machine_is_compatible("xiaomi,alioth") &&\n'
+        '\t\t\t    msm_host->dsc->slice_count == 2)\n'
+        '\t\t\t\tslice_per_pkt = 2;\n'
+        '\t\t\twc = msm_host->dsc->slice_chunk_size * slice_per_pkt + 1;\n'
+        '\t\t}\n'
+    )
+
+    if old_upd not in ds:
+        sys.exit(f"ERROR: dsi_update_dsc_timing anchor not found in {dsi_c}")
+    if old_wc not in ds:
+        sys.exit(f"ERROR: dsi_timing_setup wc anchor not found in {dsi_c}")
+    ds = ds.replace(old_upd, new_upd, 1).replace(old_wc, new_wc, 1)
+    dsi_c.write_text(ds, encoding="utf-8")
+    print(f"Patched {dsi_c}: alioth DSC slice_per_pkt=2 (pkt_per_line=1, WC=1081)")
+
+
 def main() -> None:
     if len(sys.argv) != 2:
         sys.exit(f"Usage: {sys.argv[0]} <kernel-src-dir>")
     src = Path(sys.argv[1])
     patch_compat_guards(src)
     patch_dsi_phy_7nm_alioth(src)
+    patch_dsi_host_alioth_slice_per_pkt(src)
     patch_dpu_kms_alioth(src)
     patch_dpu_plane_caps_alioth(src)
     patch_kgsl_pm_balance(src)
