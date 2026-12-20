@@ -205,17 +205,21 @@ static int alioth_init_sequence(struct ams667xx01 *ctx)
 }
 
 static const struct drm_display_mode alioth_modes[] = {
-	/* 120Hz preferred (stock timing; 322.4 MHz pixel clock / 644.8 Mbps DSI bit clock) */
+	/*
+	 * 120Hz preferred (command-mode virtual vertical porch: vbp+vpw = 36 > SM8250
+	 * min_prefill_lines = 35 so upstream dpu_plane.c does not apply a 35/16
+	 * (2.1875x) video-mode prefill bandwidth penalty that overflows max_bw_high).
+	 */
 	{
-		.clock = (1080 + 16 + 8 + 8) * (2400 + 4 + 4 + 8) * 120 / 1000,
+		.clock = (1080 + 16 + 8 + 8) * (2400 + 12 + 12 + 24) * 120 / 1000,
 		.hdisplay = 1080,
 		.hsync_start = 1080 + 16,
 		.hsync_end = 1080 + 16 + 8,
 		.htotal = 1080 + 16 + 8 + 8,
 		.vdisplay = 2400,
-		.vsync_start = 2400 + 4,
-		.vsync_end = 2400 + 4 + 4,
-		.vtotal = 2400 + 4 + 4 + 8,
+		.vsync_start = 2400 + 12,
+		.vsync_end = 2400 + 12 + 12,
+		.vtotal = 2400 + 12 + 12 + 24,
 		.type = DRM_MODE_TYPE_DRIVER | DRM_MODE_TYPE_PREFERRED,
 	},
 	{
