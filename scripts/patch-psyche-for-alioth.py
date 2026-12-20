@@ -13,6 +13,10 @@ import sys
 from pathlib import Path
 
 ALIOTH_COMPAT_FILES = [
+    # MHI SDX55M 5G modem (0x17cb:0x0306 on PCIe2 + ADSP offload event ring 4)
+    "drivers/bus/mhi/host/init.c",
+    "drivers/bus/mhi/host/main.c",
+    "drivers/bus/mhi/host/pci_generic.c",
     # Clocks (fixes disp_cc_mdss_pclk0_clk_src 1.10 Gbps frac table & dispcc boot handoff)
     "drivers/clk/qcom/clk-rcg2.c",
     "drivers/clk/qcom/dispcc-sm8250.c",
@@ -98,6 +102,10 @@ def patch_dpu_kms_alioth(src: Path) -> None:
         new_decl = (
             '\tstruct drm_property *output_fence, *output_fence_offset;\n'
             '\tstruct drm_property *bl_scale, *sv_bl_scale;\n'
+            '\tstruct drm_property *hist_ctrl, *hist_irq;\n'
+            '\tstatic const struct drm_prop_enum_list hist_modes[] = {\n'
+            '\t\t{ 0, "hist_off" }, { 1, "hist_on" },\n'
+            '\t};\n'
         )
         if old_decl not in s:
             sys.exit(f"ERROR: output_fence decl anchor not found in {p}")
@@ -113,7 +121,11 @@ def patch_dpu_kms_alioth(src: Path) -> None:
             old_create +
             '\tbl_scale = drm_property_create_range(dev, 0, "bl_scale", 0, 1024);\n'
             '\tsv_bl_scale = drm_property_create_range(dev, 0, "sv_bl_scale", 0, 65535);\n'
-            '\tif (!bl_scale || !sv_bl_scale)\n'
+            '\thist_ctrl = drm_property_create_enum(dev, 0, "SDE_DSPP_HIST_CTRL_V1",\n'
+            '\t\t\t\t\t     hist_modes, ARRAY_SIZE(hist_modes));\n'
+            '\thist_irq = drm_property_create_range(dev, 0, "SDE_DSPP_HIST_IRQ_V1",\n'
+            '\t\t\t\t\t     0, U16_MAX);\n'
+            '\tif (!bl_scale || !sv_bl_scale || !hist_ctrl || !hist_irq)\n'
             '\t\treturn -ENOMEM;\n'
         )
         if old_create not in s:
@@ -129,6 +141,16 @@ def patch_dpu_kms_alioth(src: Path) -> None:
         if old_attach not in s:
             sys.exit(f"ERROR: retire_fence attach anchor not found in {p}")
         s = s.replace(old_attach, new_attach, 1)
+
+        old_crtc_attach = '\t\tdrm_object_attach_property(&crtc->base, output_fence_offset, 0);\n'
+        new_crtc_attach = (
+            '\t\tdrm_object_attach_property(&crtc->base, output_fence_offset, 0);\n'
+            '\t\tdrm_object_attach_property(&crtc->base, hist_ctrl, 0);\n'
+            '\t\tdrm_object_attach_property(&crtc->base, hist_irq, 0);\n'
+        )
+        if old_crtc_attach not in s:
+            sys.exit(f"ERROR: output_fence_offset attach anchor not found in {p}")
+        s = s.replace(old_crtc_attach, new_crtc_attach, 1)
 
     p.write_text(s, encoding="utf-8")
     print(f"Patched {p} with alioth panel name and bl_scale/sv_bl_scale")
@@ -227,6 +249,57 @@ def patch_build_fixes(src: Path) -> None:
     if inc_line not in ks:
         kg_kb.write_text(ks.rstrip() + "\n\n" + inc_line + "\n", encoding="utf-8")
         print(f"Patched {kg_kb}: added downstream secure_buffer.h include")
+
+    # 5. drivers/bus/mhi/host/Kconfig: allow built-in CONFIG_MHI_BUS_SAT=y (zero-module boot.img)
+    mhi_kc = src / "drivers/bus/mhi/host/Kconfig"
+    mks = mhi_kc.read_text(encoding="utf-8")
+    old_sat = "depends on MHI_BUS && PCI && RPMSG && OF && m\n"
+    new_sat = "depends on MHI_BUS && PCI && RPMSG && OF\n"
+    if old_sat in mks:
+        mhi_kc.write_text(mks.replace(old_sat, new_sat, 1), encoding="utf-8")
+        print(f"Patched {mhi_kc}: allow built-in MHI_BUS_SAT=y")
+
+    # 6. sound/soc/qcom/Kconfig: allow built-in CONFIG_SND_SOC_QDSP6_VOICE=y (zero-module boot.img)
+    snd_kc = src / "sound/soc/qcom/Kconfig"
+    sks = snd_kc.read_text(encoding="utf-8")
+    old_voc = "depends on QCOM_APR && MHI_BUS && OF && m\n"
+    new_voc = "depends on QCOM_APR && MHI_BUS && OF\n"
+    if old_voc in sks:
+        snd_kc.write_text(sks.replace(old_voc, new_voc, 1), encoding="utf-8")
+        print(f"Patched {snd_kc}: allow built-in SND_SOC_QDSP6_VOICE=y")
+
+    # 7. drivers/clk/clk.c: reparent orphan disp_cc_mdss_pclk0_clk_src without enabling
+    #    unconfigured dsi0_phy_pll_out_dsiclk (matches lmi, fixes pclk0 RCG didn't update)
+    clk_c = src / "drivers/clk/clk.c"
+    cks = clk_c.read_text(encoding="utf-8")
+    old_clk = (
+        '\t\tif (parent) {\n'
+        '\t\t\t/* update the clk tree topology */\n'
+        '\t\t\t__clk_set_parent_before(orphan, parent);\n'
+        '\t\t\t__clk_set_parent_after(orphan, parent, NULL);\n'
+    )
+    new_clk = (
+        '\t\tif (parent) {\n'
+        '\t\t\tif (!orphan->prepare_count && !orphan->parent &&\n'
+        '\t\t\t    (orphan->flags & CLK_OPS_PARENT_ENABLE) &&\n'
+        '\t\t\t    !strcmp(orphan->name, "disp_cc_mdss_pclk0_clk_src") &&\n'
+        '\t\t\t    !strcmp(parent->name, "dsi0_phy_pll_out_dsiclk") &&\n'
+        '\t\t\t    of_machine_is_compatible("xiaomi,alioth")) {\n'
+        '\t\t\t\tunsigned long flags = clk_enable_lock();\n'
+        '\n'
+        '\t\t\t\tclk_reparent(orphan, parent);\n'
+        '\t\t\t\tclk_enable_unlock(flags);\n'
+        '\t\t\t\tpr_info_once("alioth: reparented orphan pclk0 to dsi0_phy_pll_out_dsiclk without premature PLL enable\\n");\n'
+        '\t\t\t} else {\n'
+        '\t\t\t\t__clk_set_parent_before(orphan, parent);\n'
+        '\t\t\t\t__clk_set_parent_after(orphan, parent, NULL);\n'
+        '\t\t\t}\n'
+    )
+    if "disp_cc_mdss_pclk0_clk_src" not in cks:
+        if old_clk not in cks:
+            sys.exit(f"ERROR: orphan parent anchor not found in {clk_c}")
+        clk_c.write_text(cks.replace(old_clk, new_clk, 1), encoding="utf-8")
+        print(f"Patched {clk_c}: alioth orphan pclk0 reparent handoff (matches lmi)")
 
 
 def main() -> None:

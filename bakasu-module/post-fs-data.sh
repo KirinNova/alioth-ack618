@@ -47,6 +47,11 @@ if [ -n "$RESETPROP" ]; then
 fi
 
 # 1. Kernel VM / threads tuning & Stock SDM Composer stability properties (matches lmi)
+if [ -d /dev/memcg ]; then
+    mkdir -p /dev/memcg/mimd/critical0 /dev/memcg/mimd/critical1 /dev/memcg/mimd/critical2              /dev/memcg/camera/service 2>/dev/null || true
+    chown root:system /dev/memcg/mimd /dev/memcg/mimd/critical0 /dev/memcg/mimd/critical1 /dev/memcg/mimd/critical2 2>/dev/null || true
+    chown system:system /dev/memcg/camera /dev/memcg/camera/service 2>/dev/null || true
+fi
 echo 1048576 > /proc/sys/vm/max_map_count 2>/dev/null || true
 echo 131072 > /proc/sys/kernel/threads-max 2>/dev/null || true
 
