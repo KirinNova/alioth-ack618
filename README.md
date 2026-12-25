@@ -1,6 +1,6 @@
 # alioth-ack618 — Redmi K40 / POCO F3 (`alioth`) Android Common Kernel 6.18
 
-基于 `hanliu660-gif/android_kernel_xiaomi_psyche`（SM8250-AC ACK 6.18）与 `lmi`（`kernel-6.18-main`）实测架构，面向 **Redmi K40 / POCO F3（`alioth`，`M2012K11AC`，骁龙 870 / `SM8250-AC`）** 的 **HyperOS 4 / Android 17** 内核移植仓库。
+基于 `KirinNova/android_kernel_xiaomi_psyche`（fork 自 `hanliu660-gif/android_kernel_xiaomi_psyche`，SM8250-AC ACK 6.18）与 `lmi`（`kernel-6.18-main`）实测架构，面向 **Redmi K40 / POCO F3（`alioth`，`M2012K11AC`，骁龙 870 / `SM8250-AC`）** 的 **HyperOS 4 / Android 17** 内核移植仓库。
 
 ## 核心架构与因果链路
 

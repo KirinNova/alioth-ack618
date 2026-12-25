@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Adapt hanliu660-gif/android_kernel_xiaomi_psyche (SM8250-AC ACK 6.18) for Redmi K40 (alioth).
+"""Adapt KirinNova/android_kernel_xiaomi_psyche (fork of hanliu660-gif/android_kernel_xiaomi_psyche, SM8250-AC ACK 6.18) for Redmi K40 (alioth).
 
 1. Extends shared SM8250-AC / HyperOS display, SDE, DSI, PHY, DPU, clock, ICE, UFS,
    and out-of-tree ext-kgsl compatibility guards from xiaomi,psyche to xiaomi,alioth.
