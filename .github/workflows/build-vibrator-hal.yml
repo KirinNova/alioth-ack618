@@ -2,10 +2,6 @@ name: Build Umi Linear Vibrator HAL
 
 on:
   workflow_dispatch:
-  push:
-    paths:
-      - 'tools/umi-vibrator-hal.cpp'
-      - '.github/workflows/build-vibrator-hal.yml'
 
 jobs:
   build:

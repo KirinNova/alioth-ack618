@@ -19,7 +19,7 @@
 ## 构建与临时启动验证
 
 1. 构建前可先运行 `bash scripts/check-repo.sh`（语法、模块/Runtime 一致性、fragment 重复配置、init-wrap 交叉编译检查）。
-2. GitHub Actions（`.github/workflows/build-ack618.yml`）自动执行 `scripts/build-ci.sh`，产出 `Image-full`、`Image-console`、`msm_kgsl.ko` 与加固后的双 DTB。
+2. GitHub Actions（`.github/workflows/build-ack618.yml`）通过 `workflow_dispatch` 手动触发并执行 `scripts/build-ci.sh`，产出 `Image-full`、`Image-console`、`msm_kgsl.ko` 与加固后的双 DTB。
 3. 本地使用 `scripts/pack-alioth-boot.py` 基于原厂 K40 `boot.img` 封装独立启动镜像：
    ```bash
    python3 scripts/pack-alioth-boot.py \
