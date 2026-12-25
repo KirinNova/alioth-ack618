@@ -821,82 +821,237 @@ def patch_dsi_host_alioth_slice_per_pkt(src: Path) -> None:
 
 
 def patch_dpu_crtc_alioth_dspp_bypass(src: Path) -> None:
-    """Bypass DPU DSPP hardware color pipeline writes on xiaomi,alioth by default.
+    """Enable DPU DSPP hardware color pipeline on xiaomi,alioth with zero-output guards.
 
-    Run #51 live diagnostics proved that AMS667XX01 backlight (bl=1000), CRTC/2-LM/
-    2-DSC/INTF1 frame flush (total_framecount=625, vsync=2059, underrun=0), and
-    early fbdev MI splash (before DSPP activation) all work, while the screen turns
-    pitch black immediately after userspace activates all 11 DSPP blocks (mask=0x7ff)
-    at 16.634s. Keep accepting SDE_DSPP_* properties in atomic_set_property so SDM
-    never errors out, but explicitly keep all DSPP hardware blocks disabled unless
-    msm.alioth_dspp_enable=1 is set.
+    Reading mode (color temperature) and color scheme calibration require DPU DSPP
+    (PCC, GAMUT, IGC, GC, PA). Keep a per-block runtime bitmask (msm.alioth_dspp_mask,
+    default 0xfff = all 12 blocks enabled) in dpu_crtc.c AND add zero-output payload
+    sanity guards in dpu_hw_dspp.c so an all-zero LUT/matrix blob disables that block
+    instead of blanking the panel to pitch black.
     """
     crtc_c = src / "drivers/gpu/drm/msm/disp/dpu1/dpu_crtc.c"
     cs = crtc_c.read_text(encoding="utf-8")
-    if "alioth_dspp_enable" in cs:
+    if "alioth_dspp_mask" not in cs:
+        old_inc = '#include <linux/bits.h>\n'
+        new_inc = '#include <linux/bits.h>\n#include <linux/moduleparam.h>\n'
+
+        old_fn = 'static void _dpu_crtc_setup_cp_blocks(struct drm_crtc *crtc)\n'
+        new_fn = (
+            'static unsigned int alioth_dspp_mask = 0xfff;\n'
+            'module_param_named(alioth_dspp_mask, alioth_dspp_mask, uint, 0644);\n'
+            'MODULE_PARM_DESC(alioth_dspp_mask, "Bitmask of DPU DSPP blocks enabled on xiaomi,alioth (default 0xfff)");\n\n'
+            'static void _dpu_crtc_setup_cp_blocks(struct drm_crtc *crtc)\n'
+        )
+
+        old_loop = (
+            '\t\tif (psyche_mode && dspp_mask) {\n'
+            '\t\t\tfor (p = 0; p < PSYCHE_DSPP_PROP_MAX; p++) {\n'
+            '\t\t\t\tstruct drm_property_blob *blob;\n'
+            '\n'
+            '\t\t\t\tif (!(dspp_mask & BIT(p)))\n'
+            '\t\t\t\t\tcontinue;\n'
+            '\t\t\t\tblob = cstate->psyche_dspp_blobs[p];\n'
+            '\t\t\t\tdpu_dspp_setup_psyche_feature(dspp, p,\n'
+            '\t\t\t\t\tblob ? blob->data : NULL,\n'
+            '\t\t\t\t\tblob ? blob->length : 0);\n'
+            '\t\t\t}\n'
+        )
+        new_loop = (
+            '\t\tif (psyche_mode && dspp_mask) {\n'
+            '\t\t\tbool is_alioth = of_machine_is_compatible("xiaomi,alioth");\n'
+            '\t\t\tfor (p = 0; p < PSYCHE_DSPP_PROP_MAX; p++) {\n'
+            '\t\t\t\tstruct drm_property_blob *blob;\n'
+            '\n'
+            '\t\t\t\tif (!(dspp_mask & BIT(p)))\n'
+            '\t\t\t\t\tcontinue;\n'
+            '\t\t\t\tif (is_alioth && !(alioth_dspp_mask & BIT(p))) {\n'
+            '\t\t\t\t\tdpu_dspp_setup_psyche_feature(dspp, p, NULL, 0);\n'
+            '\t\t\t\t\tcontinue;\n'
+            '\t\t\t\t}\n'
+            '\t\t\t\tblob = cstate->psyche_dspp_blobs[p];\n'
+            '\t\t\t\tdpu_dspp_setup_psyche_feature(dspp, p,\n'
+            '\t\t\t\t\tblob ? blob->data : NULL,\n'
+            '\t\t\t\t\tblob ? blob->length : 0);\n'
+            '\t\t\t}\n'
+        )
+
+        old_log = (
+            '\tif (psyche_mode && dspp_mask) {\n'
+            '\t\tdpu_crtc->psyche_dspp_restore = false;\n'
+            '\t\tpr_info_once("psyche: DPU DSPP hardware color pipeline active (mask=0x%x mixers=%u)\\n",\n'
+            '\t\t\t     dspp_mask, cstate->num_mixers);\n'
+            '\t}\n'
+        )
+        new_log = (
+            '\tif (psyche_mode && dspp_mask) {\n'
+            '\t\tdpu_crtc->psyche_dspp_restore = false;\n'
+            '\t\tpr_info_once("psyche: DPU DSPP hardware color pipeline active (mask=0x%x allow=0x%x mixers=%u)\\n",\n'
+            '\t\t\t     dspp_mask, alioth_dspp_mask, cstate->num_mixers);\n'
+            '\t}\n'
+        )
+
+        for name, anchor in [("inc", old_inc), ("fn", old_fn), ("loop", old_loop), ("log", old_log)]:
+            if anchor not in cs:
+                sys.exit(f"ERROR: dpu_crtc {name} anchor not found in {crtc_c}")
+        cs = cs.replace(old_inc, new_inc, 1)
+        cs = cs.replace(old_fn, new_fn, 1)
+        cs = cs.replace(old_loop, new_loop, 1)
+        cs = cs.replace(old_log, new_log, 1)
+        crtc_c.write_text(cs, encoding="utf-8")
+        print(f"Patched {crtc_c}: alioth DSPP enabled with runtime bitmask (msm.alioth_dspp_mask=0xfff)")
+
+    dspp_c = src / "drivers/gpu/drm/msm/disp/dpu1/dpu_hw_dspp.c"
+    ds = dspp_c.read_text(encoding="utf-8")
+    if "alioth: DSPP PCC all-zero" not in ds:
+        old_pcc = (
+            '\tif (!pcc) {\n'
+            '\t\tDPU_REG_WRITE(&ctx->hw, pcc_base, PCC_DIS);\n'
+            '\t\treturn;\n'
+            '\t}\n'
+        )
+        new_pcc = (
+            '\tif (!pcc) {\n'
+            '\t\tDPU_REG_WRITE(&ctx->hw, pcc_base, PCC_DIS);\n'
+            '\t\treturn;\n'
+            '\t}\n'
+            '\tif ((pcc->r.r | pcc->g.g | pcc->b.b | pcc->r.c | pcc->g.c | pcc->b.c |\n'
+            '\t     pcc->r.g | pcc->r.b | pcc->g.r | pcc->g.b | pcc->b.r | pcc->b.g) == 0) {\n'
+            '\t\tpr_warn_once("alioth: DSPP PCC all-zero payload rejected, disabling PCC\\n");\n'
+            '\t\tDPU_REG_WRITE(&ctx->hw, pcc_base, PCC_DIS);\n'
+            '\t\treturn;\n'
+            '\t}\n'
+        )
+
+        old_gamut = (
+            '\tif (payload->flags & PSYCHE_GAMUT_3D_MAP_EN)\n'
+            '\t\top_mode |= GAMUT_MAP_EN;\n'
+            '\top_mode |= GAMUT_EN;\n'
+        )
+        new_gamut = (
+            '\t{\n'
+            '\t\tu32 gamut_or = 0;\n'
+            '\t\tfor (i = 0; i < PSYCHE_GAMUT_3D_TBL_NUM && !gamut_or; i++)\n'
+            '\t\t\tfor (j = 0; j < tbl_len; j++)\n'
+            '\t\t\t\tgamut_or |= payload->col[i][j].c0 | payload->col[i][j].c2_c1;\n'
+            '\t\tif (!gamut_or) {\n'
+            '\t\t\tpr_warn_once("alioth: DSPP GAMUT all-zero LUT rejected, disabling GAMUT\\n");\n'
+            '\t\t\tDPU_REG_WRITE(&ctx->hw, base, 0);\n'
+            '\t\t\treturn;\n'
+            '\t\t}\n'
+            '\t}\n'
+            '\tif (payload->flags & PSYCHE_GAMUT_3D_MAP_EN)\n'
+            '\t\top_mode |= GAMUT_MAP_EN;\n'
+            '\top_mode |= GAMUT_EN;\n'
+        )
+
+        old_igc = (
+            '\tdspp_sel = IGC_DSPP_SEL_MASK(ctx->idx - DSPP_0);\n'
+            '\ttbl[0] = lut->c0;\n'
+            '\ttbl[1] = lut->c1;\n'
+            '\ttbl[2] = lut->c2;\n'
+        )
+        new_igc = (
+            '\tdspp_sel = IGC_DSPP_SEL_MASK(ctx->idx - DSPP_0);\n'
+            '\ttbl[0] = lut->c0;\n'
+            '\ttbl[1] = lut->c1;\n'
+            '\ttbl[2] = lut->c2;\n'
+            '\t{\n'
+            '\t\tu32 igc_or = 0;\n'
+            '\t\tfor (j = 0; j < PSYCHE_IGC_TBL_LEN; j++)\n'
+            '\t\t\tigc_or |= tbl[0][j] | tbl[1][j] | tbl[2][j];\n'
+            '\t\tif (!(igc_or & IGC_DATA_MASK)) {\n'
+            '\t\t\tpr_warn_once("alioth: DSPP IGC all-zero LUT rejected, disabling IGC\\n");\n'
+            '\t\t\tDPU_REG_WRITE(&ctx->hw, SM8250_DSPP_IGC_BASE + IGC_OPMODE_OFF, 0);\n'
+            '\t\t\treturn;\n'
+            '\t\t}\n'
+            '\t}\n'
+        )
+
+        old_gc = (
+            '\tif (!lut) {\n'
+            '\t\tDPU_REG_WRITE(&ctx->hw, base, 0);\n'
+            '\t\treturn;\n'
+            '\t}\n'
+        )
+        new_gc = (
+            '\tif (!lut) {\n'
+            '\t\tDPU_REG_WRITE(&ctx->hw, base, 0);\n'
+            '\t\treturn;\n'
+            '\t}\n'
+            '\t{\n'
+            '\t\tu32 gc_or = 0;\n'
+            '\t\tfor (i = 0; i < PSYCHE_PGC_TBL_LEN; i++)\n'
+            '\t\t\tgc_or |= lut->c0[i] | lut->c1[i] | lut->c2[i];\n'
+            '\t\tif (!gc_or) {\n'
+            '\t\t\tpr_warn_once("alioth: DSPP GC all-zero LUT rejected, disabling GC\\n");\n'
+            '\t\t\tDPU_REG_WRITE(&ctx->hw, base, 0);\n'
+            '\t\t\treturn;\n'
+            '\t\t}\n'
+            '\t}\n'
+        )
+
+        old_vlut = (
+            '\tif (!vlut) {\n'
+            '\t\tDPU_REG_WRITE(&ctx->hw, ctrl_off, 0);\n'
+            '\t\treturn;\n'
+            '\t}\n'
+        )
+        new_vlut = (
+            '\tif (!vlut) {\n'
+            '\t\tDPU_REG_WRITE(&ctx->hw, ctrl_off, 0);\n'
+            '\t\treturn;\n'
+            '\t}\n'
+            '\t{\n'
+            '\t\tu32 vlut_or = 0;\n'
+            '\t\tfor (i = 0; i < PSYCHE_PA_VLUT_SIZE; i++)\n'
+            '\t\t\tvlut_or |= vlut->val[i] & 0x3ffU;\n'
+            '\t\tif (!vlut_or) {\n'
+            '\t\t\tpr_warn_once("alioth: DSPP VLUT all-zero LUT rejected, disabling VLUT\\n");\n'
+            '\t\t\tDPU_REG_WRITE(&ctx->hw, ctrl_off, 0);\n'
+            '\t\t\treturn;\n'
+            '\t\t}\n'
+            '\t}\n'
+        )
+
+        for name, anchor in [("pcc", old_pcc), ("gamut", old_gamut), ("igc", old_igc), ("gc", old_gc), ("vlut", old_vlut)]:
+            if anchor not in ds:
+                sys.exit(f"ERROR: dpu_hw_dspp {name} anchor not found in {dspp_c}")
+        ds = ds.replace(old_pcc, new_pcc, 1)
+        ds = ds.replace(old_gamut, new_gamut, 1)
+        ds = ds.replace(old_igc, new_igc, 1)
+        ds = ds.replace(old_gc, new_gc, 1)
+        ds = ds.replace(old_vlut, new_vlut, 1)
+        dspp_c.write_text(ds, encoding="utf-8")
+        print(f"Patched {dspp_c}: added zero-output payload guards for PCC/GAMUT/IGC/GC/VLUT")
+
+
+def patch_firmware_loader_android_paths(src: Path) -> None:
+    """Add Android Qualcomm vendor firmware paths directly to firmware_loader fw_path[]."""
+    fw_c = src / "drivers/base/firmware_loader/main.c"
+    fs = fw_c.read_text(encoding="utf-8")
+    if '"/vendor/firmware_mnt/image"' in fs:
         return
-
-    old_inc = '#include <linux/bits.h>\n'
-    new_inc = '#include <linux/bits.h>\n#include <linux/moduleparam.h>\n'
-
-    old_fn = 'static void _dpu_crtc_setup_cp_blocks(struct drm_crtc *crtc)\n'
-    new_fn = (
-        'static bool alioth_dspp_enable;\n'
-        'module_param_named(alioth_dspp_enable, alioth_dspp_enable, bool, 0644);\n'
-        'MODULE_PARM_DESC(alioth_dspp_enable, "Enable DPU DSPP hardware color pipeline on xiaomi,alioth");\n\n'
-        'static void _dpu_crtc_setup_cp_blocks(struct drm_crtc *crtc)\n'
+    old_paths = (
+        '\t"/lib/firmware/updates/" UTS_RELEASE,\n'
+        '\t"/lib/firmware/updates",\n'
+        '\t"/lib/firmware/" UTS_RELEASE,\n'
+        '\t"/lib/firmware"\n'
     )
-
-    old_loop = (
-        '\t\tif (psyche_mode && dspp_mask) {\n'
-        '\t\t\tfor (p = 0; p < PSYCHE_DSPP_PROP_MAX; p++) {\n'
+    new_paths = (
+        '\t"/vendor/firmware_mnt/image",\n'
+        '\t"/vendor/firmware",\n'
+        '\t"/odm/firmware",\n'
+        '\t"/system/etc/firmware",\n'
+        '\t"/lib/firmware/updates/" UTS_RELEASE,\n'
+        '\t"/lib/firmware/updates",\n'
+        '\t"/lib/firmware/" UTS_RELEASE,\n'
+        '\t"/lib/firmware"\n'
     )
-    new_loop = (
-        '\t\tif (psyche_mode && dspp_mask) {\n'
-        '\t\t\tif (of_machine_is_compatible("xiaomi,alioth") &&\n'
-        '\t\t\t    !alioth_dspp_enable) {\n'
-        '\t\t\t\tfor (p = 0; p < PSYCHE_DSPP_PROP_MAX; p++)\n'
-        '\t\t\t\t\tdpu_dspp_setup_psyche_feature(dspp, p, NULL, 0);\n'
-        '\t\t\t\tctl->ops.update_pending_flush_dspp(ctl,\n'
-        '\t\t\t\t\tdspp->idx, DPU_DSPP_PCC);\n'
-        '\t\t\t\tcontinue;\n'
-        '\t\t\t}\n'
-        '\t\t\tfor (p = 0; p < PSYCHE_DSPP_PROP_MAX; p++) {\n'
-    )
-
-    old_log = (
-        '\tif (psyche_mode && dspp_mask) {\n'
-        '\t\tdpu_crtc->psyche_dspp_restore = false;\n'
-        '\t\tpr_info_once("psyche: DPU DSPP hardware color pipeline active (mask=0x%x mixers=%u)\\n",\n'
-        '\t\t\t     dspp_mask, cstate->num_mixers);\n'
-        '\t}\n'
-    )
-    new_log = (
-        '\tif (psyche_mode && dspp_mask) {\n'
-        '\t\tdpu_crtc->psyche_dspp_restore = false;\n'
-        '\t\tif (of_machine_is_compatible("xiaomi,alioth") && !alioth_dspp_enable) {\n'
-        '\t\t\tpr_info_once("alioth: DSPP hardware color pipeline bypassed (mask=0x%x mixers=%u pcc=%zu gamut=%zu igc=%zu gc=%zu)\\n",\n'
-        '\t\t\t\t     dspp_mask, cstate->num_mixers,\n'
-        '\t\t\t\t     cstate->psyche_dspp_blobs[PSYCHE_DSPP_PCC_V4] ? cstate->psyche_dspp_blobs[PSYCHE_DSPP_PCC_V4]->length : 0,\n'
-        '\t\t\t\t     cstate->psyche_dspp_blobs[PSYCHE_DSPP_GAMUT_V4] ? cstate->psyche_dspp_blobs[PSYCHE_DSPP_GAMUT_V4]->length : 0,\n'
-        '\t\t\t\t     cstate->psyche_dspp_blobs[PSYCHE_DSPP_IGC_V3] ? cstate->psyche_dspp_blobs[PSYCHE_DSPP_IGC_V3]->length : 0,\n'
-        '\t\t\t\t     cstate->psyche_dspp_blobs[PSYCHE_DSPP_GC_V1] ? cstate->psyche_dspp_blobs[PSYCHE_DSPP_GC_V1]->length : 0);\n'
-        '\t\t} else {\n'
-        '\t\t\tpr_info_once("psyche: DPU DSPP hardware color pipeline active (mask=0x%x mixers=%u)\\n",\n'
-        '\t\t\t\t     dspp_mask, cstate->num_mixers);\n'
-        '\t\t}\n'
-        '\t}\n'
-    )
-
-    for name, anchor in [("inc", old_inc), ("fn", old_fn), ("loop", old_loop), ("log", old_log)]:
-        if anchor not in cs:
-            sys.exit(f"ERROR: dpu_crtc {name} anchor not found in {crtc_c}")
-    cs = cs.replace(old_inc, new_inc, 1)
-    cs = cs.replace(old_fn, new_fn, 1)
-    cs = cs.replace(old_loop, new_loop, 1)
-    cs = cs.replace(old_log, new_log, 1)
-    crtc_c.write_text(cs, encoding="utf-8")
-    print(f"Patched {crtc_c}: alioth DSPP bypass (default off, toggleable via msm.alioth_dspp_enable=1)")
+    if old_paths not in fs:
+        sys.exit(f"ERROR: fw_path[] anchor not found in {fw_c}")
+    fs = fs.replace(old_paths, new_paths, 1)
+    fw_c.write_text(fs, encoding="utf-8")
+    print(f"Patched {fw_c}: added Android /vendor/firmware_mnt/image & /vendor/firmware search paths")
 
 
 def main() -> None:
@@ -907,6 +1062,7 @@ def main() -> None:
     patch_dsi_phy_7nm_alioth(src)
     patch_dsi_host_alioth_slice_per_pkt(src)
     patch_dpu_crtc_alioth_dspp_bypass(src)
+    patch_firmware_loader_android_paths(src)
     patch_dpu_kms_alioth(src)
     patch_dpu_plane_caps_alioth(src)
     patch_kgsl_pm_balance(src)

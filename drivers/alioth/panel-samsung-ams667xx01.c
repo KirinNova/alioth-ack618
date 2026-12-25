@@ -32,6 +32,7 @@ struct ams667xx01 {
 	struct gpio_desc *reset_gpio;
 	struct mutex lock;
 	u32 current_fps;
+	u16 last_nonzero_bl;
 	bool prepared;
 	bool cont_splash_done;
 	bool splash_adopted;
@@ -567,12 +568,23 @@ static int ams667xx01_enable(struct drm_panel *panel)
 
 	msleep(28);
 
-	/* Ensure panel backlight is visibly lit on wake/early boot */
+	/*
+	 * Ensure panel backlight is visibly lit on wake/early boot.
+	 * Userspace writes brightness=0 during screen-off, and drm_panel_enable()
+	 * immediately calls backlight_enable() after ->enable() returns. Update
+	 * bl->props.brightness in place when it is 0 so backlight_enable() does
+	 * not immediately re-zero the panel 0.15ms after wake.
+	 */
 	if (ctx->panel.backlight) {
-		u16 br = backlight_get_brightness(ctx->panel.backlight);
-		if (!br)
-			br = 1023;
+		struct backlight_device *bl = ctx->panel.backlight;
+		u16 br;
+
 		mutex_lock(&ctx->lock);
+		br = bl->props.brightness;
+		if (!br) {
+			br = ctx->last_nonzero_bl ? ctx->last_nonzero_bl : 1023;
+			bl->props.brightness = br;
+		}
 		dsi->mode_flags &= ~MIPI_DSI_MODE_LPM;
 		mipi_dsi_dcs_set_display_brightness_large(dsi, br);
 		dsi->mode_flags |= MIPI_DSI_MODE_LPM;
@@ -678,6 +690,8 @@ static int ams667xx01_bl_update_status(struct backlight_device *bl)
 	int ret;
 
 	mutex_lock(&ctx->lock);
+	if (brightness > 0)
+		ctx->last_nonzero_bl = brightness;
 	if (!ctx->prepared) {
 		mutex_unlock(&ctx->lock);
 		return 0;
@@ -750,6 +764,7 @@ static int ams667xx01_probe(struct mipi_dsi_device *dsi)
 		return dev_err_probe(dev, ret, "Failed to get orientation\n");
 
 	mutex_init(&ctx->lock);
+	ctx->last_nonzero_bl = 1023;
 	ctx->dsi = dsi;
 	mipi_dsi_set_drvdata(dsi, ctx);
 

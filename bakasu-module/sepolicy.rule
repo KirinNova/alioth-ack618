@@ -33,3 +33,45 @@ allow appdomain gpu_device chr_file { open read write ioctl map getattr }
 # 3. MediaSWCodec read/search on KGSL & DRM sysfs/nodes
 allow mediaswcodec gpu_device chr_file { open read write ioctl map getattr }
 allow mediaswcodec vendor_sysfs_kgsl file { open read getattr }
+
+# 4. Display color temperature / reading mode / calibration services (graphicsengine & init.qti.display.sh)
+allow graphicsengine ion_device chr_file { open read write ioctl getattr }
+allow graphicsengine gpu_device chr_file { open read write ioctl map getattr }
+allow vendor_sys_qti_display vendor_sys_qti_display_exec file { entrypoint execute read open getattr }
+
+# 5. Baseband, Wi-Fi, GNSS & peripheral manager daemons reading esoc/msm_subsys sysfs nodes
+allow vendor_per_mgr sysfs dir { search getattr open read }
+allow vendor_per_mgr sysfs file { open read getattr }
+allow vendor_per_proxy sysfs dir { search getattr open read }
+allow vendor_per_proxy sysfs file { open read getattr }
+allow vendor_rmt_storage sysfs dir { search getattr open read }
+allow vendor_rmt_storage sysfs file { open read getattr }
+allow vendor_mdm_helper sysfs dir { search getattr open read }
+allow vendor_mdm_helper sysfs file { open read getattr }
+allow vendor_wcnss_service sysfs dir { search getattr open read }
+allow vendor_wcnss_service sysfs file { open read getattr }
+allow vendor_qti sysfs dir { search getattr open read }
+allow vendor_qti sysfs file { open read getattr }
+allow vendor_adpl sysfs dir { search getattr open read }
+allow vendor_adpl sysfs file { open read getattr }
+allow vendor_netmgrd sysfs dir { search getattr open read }
+allow vendor_netmgrd sysfs file { open read getattr }
+allow vendor_port-bridge sysfs dir { search getattr open read }
+allow vendor_port-bridge sysfs file { open read getattr }
+allow vendor_shsusrd sysfs dir { search getattr open read }
+allow vendor_shsusrd sysfs file { open read getattr }
+allow vendor_atfwd sysfs dir { search getattr open read }
+allow vendor_atfwd sysfs file { open read getattr }
+allow vendor_hal_gnss_qti sysfs dir { search getattr open read }
+allow vendor_hal_gnss_qti sysfs file { open read getattr }
+
+# 6. Side fingerprint HAL (Goodix /dev/goodix_fp + FPC1020/1540 sysfs)
+allow hal_fingerprint_default device chr_file { open read write ioctl getattr }
+allow hal_fingerprint_default sysfs dir { search getattr open read }
+allow hal_fingerprint_default sysfs file { open read write getattr }
+
+# 7. PM8150L dual-LED flash/torch sysfs access
+allow hal_camera_default sysfs_leds dir { search getattr open read }
+allow hal_camera_default sysfs_leds file { open read write getattr }
+allow cameraserver sysfs_leds file { open read write getattr }
+allow system_server sysfs_leds file { open read write getattr }

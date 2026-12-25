@@ -38,6 +38,29 @@ done
 [ -w /dev/cpuctl/foreground/cpu.uclamp.latency_sensitive ] && echo 1 > /dev/cpuctl/foreground/cpu.uclamp.latency_sensitive 2>/dev/null || true
 [ -w /dev/cpuctl/background/cpu.uclamp.max ] && echo 50 > /dev/cpuctl/background/cpu.uclamp.max 2>/dev/null || true
 
+# Re-check offline remoteprocs, SDX55M MHI, and QCA6390 Wi-Fi after boot_completed
+for rp in /sys/class/remoteproc/remoteproc*; do
+    [ -d "$rp" ] || continue
+    if [ "$(cat "$rp/state" 2>/dev/null)" = "offline" ]; then
+        echo start > "$rp/state" 2>>"$LOG" || true
+        echo "post-boot remoteproc $(basename "$rp"): $(cat "$rp/state" 2>/dev/null)" >> "$LOG"
+    fi
+done
+
+if [ -d /sys/bus/pci/devices/0002:01:00.0 ] && [ ! -d /sys/bus/mhi/devices/mhi0 ]; then
+    [ -e /sys/bus/pci/drivers/mhi-pci-generic/0002:01:00.0 ] && \
+        echo 0002:01:00.0 > /sys/bus/pci/drivers/mhi-pci-generic/unbind 2>>"$LOG" || true
+    echo 0002:01:00.0 > /sys/bus/pci/drivers/mhi-pci-generic/bind 2>>"$LOG" || true
+    echo "post-boot mhi-pci-generic rebind triggered" >> "$LOG"
+fi
+
+if [ -d /sys/bus/pci/devices/0000:01:00.0 ] && [ ! -d /sys/class/net/wlan0 ]; then
+    [ -e /sys/bus/pci/drivers/ath11k_pci/0000:01:00.0 ] && \
+        echo 0000:01:00.0 > /sys/bus/pci/drivers/ath11k_pci/unbind 2>>"$LOG" || true
+    echo 0000:01:00.0 > /sys/bus/pci/drivers/ath11k_pci/bind 2>>"$LOG" || true
+    echo "post-boot ath11k_pci rebind triggered" >> "$LOG"
+fi
+
 # Label the real per-domain FastRPC nodes. Never alias one DSP domain to another:
 # the 4.19 client opens adsprpc-smd/sdsprpc-smd/cdsprpc-smd by domain.
 for dev in adsprpc-smd adsprpc-smd-secure sdsprpc-smd sdsprpc-smd-secure \

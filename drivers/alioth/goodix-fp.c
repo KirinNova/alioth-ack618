@@ -55,7 +55,11 @@ struct goodix_fp_dev {
 	bool vdd_enabled;
 	struct gpio_desc *reset_gpio;
 	struct gpio_desc *irq_gpio;
+	int pwr_gpio_num;
+	int reset_gpio_num;
+	int irq_gpio_num;
 	int irq;
+	bool hw_acquired;
 	bool irq_enabled;
 	bool irq_wake_enabled;
 	struct sock *nl_sk;
@@ -157,6 +161,122 @@ static void goodix_hw_reset(struct goodix_fp_dev *fp, u32 delay_ms)
 	}
 }
 
+static struct gpio_desc *goodix_req_gpio(struct device *dev, const char *legacy_prop,
+					 const char *std_con, enum gpiod_flags flags,
+					 int *out_gpio_num)
+{
+	int gpio;
+	unsigned long req_flags = (flags == GPIOD_IN) ? GPIOF_IN : GPIOF_OUT_INIT_HIGH;
+
+	*out_gpio_num = -1;
+	if (dev->of_node && legacy_prop) {
+		gpio = of_get_named_gpio(dev->of_node, legacy_prop, 0);
+		if (gpio == -EPROBE_DEFER)
+			return ERR_PTR(gpio);
+		if (gpio_is_valid(gpio)) {
+			int rc = gpio_request_one(gpio, req_flags, legacy_prop);
+			if (rc == 0) {
+				*out_gpio_num = gpio;
+				return gpio_to_desc(gpio);
+			}
+			return ERR_PTR(rc);
+		}
+	}
+	return gpiod_get_optional(dev, std_con, flags);
+}
+
+static void goodix_free_gpio(struct gpio_desc **desc, int *gpio_num)
+{
+	if (*gpio_num >= 0) {
+		gpio_free(*gpio_num);
+		*gpio_num = -1;
+		*desc = NULL;
+	} else if (*desc) {
+		gpiod_put(*desc);
+		*desc = NULL;
+	}
+}
+
+static void goodix_release_hw_locked(struct goodix_fp_dev *fp)
+{
+	if (!fp->hw_acquired)
+		return;
+
+	if (fp->irq > 0) {
+		if (fp->irq_wake_enabled) {
+			disable_irq_wake(fp->irq);
+			fp->irq_wake_enabled = false;
+		}
+		free_irq(fp->irq, fp);
+		fp->irq = -1;
+		fp->irq_enabled = false;
+	}
+	goodix_free_gpio(&fp->irq_gpio, &fp->irq_gpio_num);
+	goodix_free_gpio(&fp->reset_gpio, &fp->reset_gpio_num);
+	goodix_free_gpio(&fp->pwr_gpio, &fp->pwr_gpio_num);
+	if (fp->vdd && fp->vdd_enabled) {
+		regulator_disable(fp->vdd);
+		fp->vdd_enabled = false;
+	}
+	fp->hw_acquired = false;
+}
+
+static int goodix_acquire_hw_locked(struct goodix_fp_dev *fp)
+{
+	int ret;
+
+	if (fp->hw_acquired)
+		return 0;
+
+	fp->pwr_gpio = goodix_req_gpio(fp->dev, "fp-gpio-pwr", "pwr",
+				       GPIOD_OUT_HIGH, &fp->pwr_gpio_num);
+	if (IS_ERR(fp->pwr_gpio)) {
+		ret = PTR_ERR(fp->pwr_gpio);
+		fp->pwr_gpio = NULL;
+		return ret;
+	}
+
+	fp->reset_gpio = goodix_req_gpio(fp->dev, "goodix,gpio-reset", "reset",
+					 GPIOD_OUT_HIGH, &fp->reset_gpio_num);
+	if (IS_ERR(fp->reset_gpio)) {
+		ret = PTR_ERR(fp->reset_gpio);
+		fp->reset_gpio = NULL;
+		goodix_free_gpio(&fp->pwr_gpio, &fp->pwr_gpio_num);
+		return ret;
+	}
+
+	fp->irq_gpio = goodix_req_gpio(fp->dev, "goodix,gpio-irq", "irq",
+				       GPIOD_IN, &fp->irq_gpio_num);
+	if (IS_ERR(fp->irq_gpio)) {
+		ret = PTR_ERR(fp->irq_gpio);
+		fp->irq_gpio = NULL;
+		goodix_free_gpio(&fp->reset_gpio, &fp->reset_gpio_num);
+		goodix_free_gpio(&fp->pwr_gpio, &fp->pwr_gpio_num);
+		return ret;
+	}
+
+	if (fp->irq_gpio) {
+		fp->irq = gpiod_to_irq(fp->irq_gpio);
+		if (fp->irq > 0) {
+			ret = request_irq(fp->irq, goodix_irq_handler,
+					  IRQF_TRIGGER_RISING | IRQF_ONESHOT,
+					  "goodix_fp", fp);
+			if (ret) {
+				dev_warn(fp->dev, "request_irq(%d) failed: %d\n",
+					 fp->irq, ret);
+				fp->irq = -1;
+			} else {
+				disable_irq_nosync(fp->irq);
+				fp->irq_enabled = false;
+			}
+		}
+	}
+
+	fp->hw_acquired = true;
+	dev_info(fp->dev, "Goodix fingerprint hardware acquired (irq=%d)\n", fp->irq);
+	return 0;
+}
+
 static long goodix_ioctl(struct file *filp, unsigned int cmd, unsigned long arg)
 {
 	struct goodix_fp_dev *fp = container_of(filp->private_data,
@@ -170,6 +290,7 @@ static long goodix_ioctl(struct file *filp, unsigned int cmd, unsigned long arg)
 	mutex_lock(&fp->lock);
 	switch (_IOC_NR(cmd)) {
 	case 0: /* GF_IOC_INIT */
+		goodix_acquire_hw_locked(fp);
 		if (arg && copy_to_user((void __user *)arg, &netlink_route, sizeof(netlink_route))) {
 			mutex_unlock(&fp->lock);
 			return -EFAULT;
@@ -177,11 +298,14 @@ static long goodix_ioctl(struct file *filp, unsigned int cmd, unsigned long arg)
 		break;
 	case 1: /* GF_IOC_EXIT */
 		WRITE_ONCE(fp->nl_pid, 0);
+		goodix_release_hw_locked(fp);
 		break;
 	case 2: /* GF_IOC_RESET */
+		goodix_acquire_hw_locked(fp);
 		goodix_hw_reset(fp, 5);
 		break;
 	case 3: /* GF_IOC_ENABLE_IRQ */
+		goodix_acquire_hw_locked(fp);
 		if (fp->irq > 0 && !fp->irq_enabled) {
 			enable_irq(fp->irq);
 			if (!fp->irq_wake_enabled && enable_irq_wake(fp->irq) == 0)
@@ -205,9 +329,13 @@ static long goodix_ioctl(struct file *filp, unsigned int cmd, unsigned long arg)
 	case 6: /* GF_IOC_DISABLE_SPI_CLK */
 	case 11: /* GF_IOC_ENTER_SLEEP_MODE */
 	case 13: /* GF_IOC_REMOVE */
+		WRITE_ONCE(fp->nl_pid, 0);
+		goodix_release_hw_locked(fp);
+		break;
 	case 14: /* GF_IOC_CHIP_READY */
 		break;
 	case 7: /* GF_IOC_ENABLE_POWER */
+		goodix_acquire_hw_locked(fp);
 		if (fp->vdd && !fp->vdd_enabled) {
 			if (regulator_enable(fp->vdd) == 0) {
 				fp->vdd_enabled = true;
@@ -350,24 +478,6 @@ static const struct file_operations xiaomi_touch_fops = {
 	.compat_ioctl = xiaomi_touch_ioctl,
 };
 
-static struct gpio_desc *goodix_get_dt_gpio(struct device *dev, const char *legacy_prop,
-					    const char *std_con, enum gpiod_flags flags)
-{
-	int gpio;
-	unsigned long req_flags = (flags == GPIOD_IN) ? GPIOF_IN : GPIOF_OUT_INIT_HIGH;
-
-	if (dev->of_node && legacy_prop) {
-		gpio = of_get_named_gpio(dev->of_node, legacy_prop, 0);
-		if (gpio == -EPROBE_DEFER)
-			return ERR_PTR(gpio);
-		if (gpio_is_valid(gpio)) {
-			if (devm_gpio_request_one(dev, gpio, req_flags, legacy_prop) == 0)
-				return gpio_to_desc(gpio);
-		}
-	}
-	return devm_gpiod_get_optional(dev, std_con, flags);
-}
-
 static int goodix_fp_probe(struct platform_device *pdev)
 {
 	struct goodix_fp_dev *fp;
@@ -384,6 +494,10 @@ static int goodix_fp_probe(struct platform_device *pdev)
 		return -ENOMEM;
 
 	fp->dev = &pdev->dev;
+	fp->pwr_gpio_num = -1;
+	fp->reset_gpio_num = -1;
+	fp->irq_gpio_num = -1;
+	fp->irq = -1;
 	mutex_init(&fp->lock);
 	INIT_WORK(&fp->qos_boost_work, goodix_qos_boost_work);
 	INIT_DELAYED_WORK(&fp->qos_release_work, goodix_qos_release_work);
@@ -397,56 +511,13 @@ static int goodix_fp_probe(struct platform_device *pdev)
 			return dev_err_probe(&pdev->dev, ret, "failed to get fp_vdd_vreg\n");
 	}
 
-	fp->pwr_gpio = goodix_get_dt_gpio(&pdev->dev, "fp-gpio-pwr", "pwr", GPIOD_OUT_HIGH);
-	if (IS_ERR(fp->pwr_gpio))
-		return PTR_ERR(fp->pwr_gpio);
-
-	fp->reset_gpio = goodix_get_dt_gpio(&pdev->dev, "goodix,gpio-reset", "reset", GPIOD_OUT_HIGH);
-	if (IS_ERR(fp->reset_gpio))
-		return PTR_ERR(fp->reset_gpio);
-
-	fp->irq_gpio = goodix_get_dt_gpio(&pdev->dev, "goodix,gpio-irq", "irq", GPIOD_IN);
-	if (IS_ERR(fp->irq_gpio))
-		return PTR_ERR(fp->irq_gpio);
-
 	cpu_latency_qos_add_request(&fp->latency_qos, PM_QOS_DEFAULT_VALUE);
 	device_init_wakeup(&pdev->dev, true);
-
-	if (fp->vdd) {
-		ret = regulator_enable(fp->vdd);
-		if (ret)
-			dev_warn(&pdev->dev, "failed to enable fp_vdd_vreg: %d\n", ret);
-		else {
-			fp->vdd_enabled = true;
-			msleep(10);
-		}
-	}
-	if (fp->pwr_gpio) {
-		gpiod_set_value_cansleep(fp->pwr_gpio, 1);
-		msleep(10);
-	}
-	goodix_hw_reset(fp, 5);
 
 	g_fp = fp;
 	fp->nl_sk = netlink_kernel_create(&init_net, NETLINK_GOODIX, &nl_cfg);
 	if (!fp->nl_sk)
 		dev_warn(&pdev->dev, "failed to create netlink %d socket\n", NETLINK_GOODIX);
-
-	if (fp->irq_gpio) {
-		fp->irq = gpiod_to_irq(fp->irq_gpio);
-		if (fp->irq > 0) {
-			ret = devm_request_irq(&pdev->dev, fp->irq, goodix_irq_handler,
-					       IRQF_TRIGGER_RISING | IRQF_ONESHOT,
-					       "goodix_fp", fp);
-			if (ret) {
-				dev_warn(&pdev->dev, "request_irq(%d) failed: %d\n", fp->irq, ret);
-				fp->irq = -1;
-			} else {
-				disable_irq_nosync(fp->irq);
-				fp->irq_enabled = false;
-			}
-		}
-	}
 
 	fp->misc.minor = MISC_DYNAMIC_MINOR;
 	fp->misc.name = "goodix_fp";
@@ -479,8 +550,9 @@ static void goodix_fp_remove(struct platform_device *pdev)
 {
 	struct goodix_fp_dev *fp = platform_get_drvdata(pdev);
 
-	if (fp->irq > 0 && fp->irq_wake_enabled)
-		disable_irq_wake(fp->irq);
+	mutex_lock(&fp->lock);
+	goodix_release_hw_locked(fp);
+	mutex_unlock(&fp->lock);
 	cancel_work_sync(&fp->qos_boost_work);
 	cancel_delayed_work_sync(&fp->qos_release_work);
 	cpu_latency_qos_remove_request(&fp->latency_qos);
@@ -488,10 +560,6 @@ static void goodix_fp_remove(struct platform_device *pdev)
 	misc_deregister(&fp->misc);
 	if (fp->nl_sk)
 		netlink_kernel_release(fp->nl_sk);
-	if (fp->vdd && fp->vdd_enabled) {
-		regulator_disable(fp->vdd);
-		fp->vdd_enabled = false;
-	}
 	g_fp = NULL;
 }
 

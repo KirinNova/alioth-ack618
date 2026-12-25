@@ -124,4 +124,119 @@ if [ -d /sys/class/backlight/panel0-backlight ]; then
     echo "backlight labeled: $(ls -lZ "$BL_DIR/brightness" 2>/dev/null)" >> "$LOG"
 fi
 
+# 3. Fingerprint device nodes (Goodix + FPC1020/1540)
+if [ -c /dev/goodix_fp ]; then
+    chown system:system /dev/goodix_fp 2>/dev/null || true
+    chmod 0666 /dev/goodix_fp 2>/dev/null || true
+    echo "goodix_fp ready: $(ls -lZ /dev/goodix_fp 2>/dev/null)" >> "$LOG"
+fi
+
+if [ -d /sys/devices/platform/soc/soc:fpc1020 ]; then
+    FPC_DIR=/sys/devices/platform/soc/soc:fpc1020
+    for f in irq_enable wakeup_enable hw_reset regulator_enable compatible_all device_prepare fingerdown_wait clk_enable; do
+        [ -e "$FPC_DIR/$f" ] || continue
+        chown system:system "$FPC_DIR/$f" 2>/dev/null || true
+        chmod 0664 "$FPC_DIR/$f" 2>/dev/null || true
+    done
+    if [ -e "$FPC_DIR/irq" ]; then
+        chown system:system "$FPC_DIR/irq" 2>/dev/null || true
+        chmod 0444 "$FPC_DIR/irq" 2>/dev/null || true
+    fi
+    echo "fpc1020 sysfs ready: $FPC_DIR" >> "$LOG"
+fi
+
+# 4. PM8150L dual-LED flash/torch sysfs permissions & SELinux labels
+for led in /sys/class/leds/*flash* /sys/class/leds/*torch*; do
+    [ -d "$led" ] || continue
+    LED_REAL=$(readlink -f "$led" 2>/dev/null || echo "$led")
+    for f in brightness max_brightness trigger flash_strobe flash_timeout; do
+        [ -e "$LED_REAL/$f" ] || continue
+        chown system:camera "$LED_REAL/$f" 2>/dev/null || true
+        chmod 0664 "$LED_REAL/$f" 2>/dev/null || true
+        chcon u:object_r:sysfs_leds:s0 "$LED_REAL/$f" 2>/dev/null || true
+    done
+    echo "flash led ready: $LED_REAL" >> "$LOG"
+done
+
+# 5. Stage Qualcomm vendor firmware paths & bring up built-in remoteprocs, SDX55M MHI, and QCA6390 Wi-Fi
+# Built-in drivers probe at 0.7s-2.0s before /vendor and /vendor/firmware_mnt mount.
+FW_STAGE=/dev/alioth_fw
+mkdir -p "$FW_STAGE/qcom/sdx55m" "$FW_STAGE/ath11k/QCA6390/hw2.0" 2>/dev/null || true
+
+stage_fw_link() {
+    dest="$1"
+    shift
+    [ -e "$dest" ] && return 0
+    for src in "$@"; do
+        if [ -r "$src" ]; then
+            ln -sf "$src" "$dest" 2>/dev/null && echo "fw link: $dest -> $src" >> "$LOG" && return 0
+        fi
+    done
+    return 1
+}
+
+stage_fw_link "$FW_STAGE/qcom/sdx55m/sbl1.mbn" \
+    /vendor/firmware/qcom/sdx55m/sbl1.mbn \
+    /vendor/firmware_mnt/image/qcom/sdx55m/sbl1.mbn \
+    /vendor/firmware_mnt/image/sbl1.mbn \
+    /vendor/firmware_mnt/image/mdm_sbl1.mbn || true
+
+stage_fw_link "$FW_STAGE/ath11k/QCA6390/hw2.0/amss.bin" \
+    /vendor/firmware/ath11k/QCA6390/hw2.0/amss.bin \
+    /vendor/firmware/wlan/qca_cld/qca6390/amss.bin \
+    /vendor/firmware_mnt/image/amss20.bin \
+    /vendor/firmware_mnt/image/amss.bin || true
+
+stage_fw_link "$FW_STAGE/ath11k/QCA6390/hw2.0/m3.bin" \
+    /vendor/firmware/ath11k/QCA6390/hw2.0/m3.bin \
+    /vendor/firmware/wlan/qca_cld/qca6390/m3.bin \
+    /vendor/firmware_mnt/image/m3.bin || true
+
+stage_fw_link "$FW_STAGE/ath11k/QCA6390/hw2.0/board-2.bin" \
+    /vendor/firmware/ath11k/QCA6390/hw2.0/board-2.bin \
+    /vendor/firmware/wlan/qca_cld/qca6390/board-2.bin \
+    /vendor/firmware_mnt/image/board-2.bin \
+    /vendor/firmware/wlan/qca_cld/qca6390/bdwlan.bin \
+    /vendor/firmware_mnt/image/bdwlan.bin || true
+
+if [ -w /sys/module/firmware_class/parameters/path ]; then
+    echo "$FW_STAGE,/vendor/firmware_mnt/image,/vendor/firmware" > /sys/module/firmware_class/parameters/path 2>>"$LOG" || true
+    echo "firmware_class.path=$(cat /sys/module/firmware_class/parameters/path 2>/dev/null)" >> "$LOG"
+fi
+
+# Start offline Qualcomm remoteprocs (SLPI, CDSP, ADSP) now that /vendor/firmware_mnt is mounted
+for rp in /sys/class/remoteproc/remoteproc*; do
+    [ -d "$rp" ] || continue
+    st=$(cat "$rp/state" 2>/dev/null)
+    fw=$(cat "$rp/firmware" 2>/dev/null)
+    if [ "$st" = "offline" ]; then
+        echo start > "$rp/state" 2>>"$LOG" || true
+        echo "remoteproc $(basename "$rp") ($fw): $st -> $(cat "$rp/state" 2>/dev/null)" >> "$LOG"
+    else
+        echo "remoteproc $(basename "$rp") ($fw): $st" >> "$LOG"
+    fi
+done
+
+# Rebind SDX55M MHI PCIe2 (0002:01:00.0) if early probe failed before /vendor mounted
+if [ -d /sys/bus/pci/devices/0002:01:00.0 ] && [ ! -d /sys/bus/mhi/devices/mhi0 ]; then
+    [ -e /sys/bus/pci/drivers/mhi-pci-generic/0002:01:00.0 ] && \
+        echo 0002:01:00.0 > /sys/bus/pci/drivers/mhi-pci-generic/unbind 2>>"$LOG" || true
+    echo 0002:01:00.0 > /sys/bus/pci/drivers/mhi-pci-generic/bind 2>>"$LOG" || true
+    echo "mhi-pci-generic rebind triggered (mhi0=$( [ -d /sys/bus/mhi/devices/mhi0 ] && echo ok || echo pending ))" >> "$LOG"
+fi
+
+# Rebind QCA6390 ath11k PCIe0 (0000:01:00.0) if early probe failed before /vendor mounted
+if [ -d /sys/bus/pci/devices/0000:01:00.0 ] && [ ! -d /sys/class/net/wlan0 ]; then
+    [ -e /sys/bus/pci/drivers/ath11k_pci/0000:01:00.0 ] && \
+        echo 0000:01:00.0 > /sys/bus/pci/drivers/ath11k_pci/unbind 2>>"$LOG" || true
+    echo 0000:01:00.0 > /sys/bus/pci/drivers/ath11k_pci/bind 2>>"$LOG" || true
+    echo "ath11k_pci rebind triggered (wlan0=$( [ -d /sys/class/net/wlan0 ] && echo ok || echo pending ))" >> "$LOG"
+fi
+
+# Ensure esoc/subsys sysfs nodes are world-readable for modem/wifi/GNSS daemons
+for sdir in /sys/bus/esoc/devices/esoc* /sys/bus/msm_subsys/devices/subsys*; do
+    [ -d "$sdir" ] || continue
+    chmod 0444 "$sdir/esoc_name" "$sdir/esoc_link" "$sdir/esoc_link_info" "$sdir/name" "$sdir/state" 2>/dev/null || true
+done
+
 echo "=== alioth_ack618 runtime post-fs-data done ===" >> "$LOG"

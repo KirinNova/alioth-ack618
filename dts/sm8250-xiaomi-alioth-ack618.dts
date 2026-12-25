@@ -174,6 +174,7 @@
 		vddpcie1p3-supply = <&vreg_s8c_1p35>;
 		vddpcie1p9-supply = <&vreg_s5a_1p9>;
 		vddio-supply = <&vreg_s4a_1p8>;
+		vddasd-supply = <&vreg_l16a_3p3>;
 
 		wlan-enable-gpios = <&tlmm 20 GPIO_ACTIVE_HIGH>;
 		bt-enable-gpios = <&tlmm 21 GPIO_ACTIVE_HIGH>;
@@ -462,6 +463,7 @@
 			regulator-min-microvolt = <1824000>;
 			regulator-max-microvolt = <2040000>;
 			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
+			regulator-always-on;
 		};
 
 		vreg_s6a_0p95: smps6 {
@@ -469,6 +471,7 @@
 			regulator-min-microvolt = <600000>;
 			regulator-max-microvolt = <1128000>;
 			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
+			regulator-always-on;
 		};
 
 		vreg_l2a_3p1: ldo2 {
@@ -603,6 +606,7 @@
 			regulator-min-microvolt = <1200000>;
 			regulator-max-microvolt = <1400000>;
 			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
+			regulator-always-on;
 		};
 
 		vreg_l1c_1p8: ldo1 {
@@ -1358,6 +1362,17 @@
 		led-max-microamp = <300000>;
 		flash-max-microamp = <1000000>;
 		flash-max-timeout-us = <1280000>;
+		linux,default-trigger = "cam-torch0";
+	};
+
+	led-1 {
+		function = LED_FUNCTION_FLASH;
+		color = <LED_COLOR_ID_YELLOW>;
+		led-sources = <2>;
+		led-max-microamp = <300000>;
+		flash-max-microamp = <1000000>;
+		flash-max-timeout-us = <1280000>;
+		linux,default-trigger = "cam-torch0";
 	};
 };
 
@@ -1771,6 +1786,24 @@
 		fp_vdd_vreg-supply = <&vreg_l13a_3p3>;
 		status = "okay";
 	};
+
+	fpc1020 {
+		compatible = "fpc,fpc1020";
+		reset-gpios = <&tlmm 24 GPIO_ACTIVE_LOW>;
+		irq-gpios = <&tlmm 23 GPIO_ACTIVE_HIGH>;
+		vdd_io-supply = <&vreg_l13a_3p3>;
+		status = "okay";
+	};
+
+	alioth_mdm0: qcom,mdm0 {
+		compatible = "qcom,ext-sdx55m";
+		qcom,mdm-link-info = "0306_02.01.00";
+		qcom,mdm2ap-errfatal-gpio = <&tlmm 1 GPIO_ACTIVE_HIGH>;
+		qcom,mdm2ap-status-gpio = <&tlmm 3 GPIO_ACTIVE_HIGH>;
+		qcom,ap2mdm-status-gpio = <&tlmm 56 GPIO_ACTIVE_HIGH>;
+		qcom,ap2mdm-errfatal-gpio = <&tlmm 57 GPIO_ACTIVE_HIGH>;
+		status = "okay";
+	};
 };
 
 &ufs_mem_hc {
@@ -1787,6 +1820,9 @@
 	status = "okay";
 	msi-parent = <&intc>;
 	max-link-speed = <2>;
+	wake-gpios = <&tlmm 87 GPIO_ACTIVE_HIGH>;
+	pinctrl-names = "default";
+	pinctrl-0 = <&pcie2_default_state>;
 };
 
 &pcie2_phy {
