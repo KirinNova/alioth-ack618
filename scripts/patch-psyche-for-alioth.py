@@ -837,9 +837,9 @@ def patch_dpu_crtc_alioth_dspp_bypass(src: Path) -> None:
 
         old_fn = 'static void _dpu_crtc_setup_cp_blocks(struct drm_crtc *crtc)\n'
         new_fn = (
-            'static unsigned int alioth_dspp_mask = 0xfff;\n'
+            'static unsigned int alioth_dspp_mask = 0x0;\n'
             'module_param_named(alioth_dspp_mask, alioth_dspp_mask, uint, 0644);\n'
-            'MODULE_PARM_DESC(alioth_dspp_mask, "Bitmask of DPU DSPP blocks enabled on xiaomi,alioth (default 0xfff)");\n\n'
+            'MODULE_PARM_DESC(alioth_dspp_mask, "Bitmask of DPU DSPP blocks enabled on xiaomi,alioth (default 0x0; runtime-writable)");\n\n'
             'static void _dpu_crtc_setup_cp_blocks(struct drm_crtc *crtc)\n'
         )
 
@@ -898,7 +898,7 @@ def patch_dpu_crtc_alioth_dspp_bypass(src: Path) -> None:
         cs = cs.replace(old_loop, new_loop, 1)
         cs = cs.replace(old_log, new_log, 1)
         crtc_c.write_text(cs, encoding="utf-8")
-        print(f"Patched {crtc_c}: alioth DSPP enabled with runtime bitmask (msm.alioth_dspp_mask=0xfff)")
+        print(f"Patched {crtc_c}: alioth DSPP enabled with runtime bitmask (msm.alioth_dspp_mask=0x0)")
 
     dspp_c = src / "drivers/gpu/drm/msm/disp/dpu1/dpu_hw_dspp.c"
     ds = dspp_c.read_text(encoding="utf-8")

@@ -200,37 +200,9 @@ stage_fw_link "$FW_STAGE/ath11k/QCA6390/hw2.0/board-2.bin" \
     /vendor/firmware_mnt/image/bdwlan.bin || true
 
 if [ -w /sys/module/firmware_class/parameters/path ]; then
-    echo "$FW_STAGE,/vendor/firmware_mnt/image,/vendor/firmware" > /sys/module/firmware_class/parameters/path 2>>"$LOG" || true
+    # firmware_class.path accepts a single directory; kernel fw_path[] already searches /vendor/firmware_mnt/image & /vendor/firmware
+    echo "$FW_STAGE" > /sys/module/firmware_class/parameters/path 2>>"$LOG" || true
     echo "firmware_class.path=$(cat /sys/module/firmware_class/parameters/path 2>/dev/null)" >> "$LOG"
-fi
-
-# Start offline Qualcomm remoteprocs (SLPI, CDSP, ADSP) now that /vendor/firmware_mnt is mounted
-for rp in /sys/class/remoteproc/remoteproc*; do
-    [ -d "$rp" ] || continue
-    st=$(cat "$rp/state" 2>/dev/null)
-    fw=$(cat "$rp/firmware" 2>/dev/null)
-    if [ "$st" = "offline" ]; then
-        echo start > "$rp/state" 2>>"$LOG" || true
-        echo "remoteproc $(basename "$rp") ($fw): $st -> $(cat "$rp/state" 2>/dev/null)" >> "$LOG"
-    else
-        echo "remoteproc $(basename "$rp") ($fw): $st" >> "$LOG"
-    fi
-done
-
-# Rebind SDX55M MHI PCIe2 (0002:01:00.0) if early probe failed before /vendor mounted
-if [ -d /sys/bus/pci/devices/0002:01:00.0 ] && [ ! -d /sys/bus/mhi/devices/mhi0 ]; then
-    [ -e /sys/bus/pci/drivers/mhi-pci-generic/0002:01:00.0 ] && \
-        echo 0002:01:00.0 > /sys/bus/pci/drivers/mhi-pci-generic/unbind 2>>"$LOG" || true
-    echo 0002:01:00.0 > /sys/bus/pci/drivers/mhi-pci-generic/bind 2>>"$LOG" || true
-    echo "mhi-pci-generic rebind triggered (mhi0=$( [ -d /sys/bus/mhi/devices/mhi0 ] && echo ok || echo pending ))" >> "$LOG"
-fi
-
-# Rebind QCA6390 ath11k PCIe0 (0000:01:00.0) if early probe failed before /vendor mounted
-if [ -d /sys/bus/pci/devices/0000:01:00.0 ] && [ ! -d /sys/class/net/wlan0 ]; then
-    [ -e /sys/bus/pci/drivers/ath11k_pci/0000:01:00.0 ] && \
-        echo 0000:01:00.0 > /sys/bus/pci/drivers/ath11k_pci/unbind 2>>"$LOG" || true
-    echo 0000:01:00.0 > /sys/bus/pci/drivers/ath11k_pci/bind 2>>"$LOG" || true
-    echo "ath11k_pci rebind triggered (wlan0=$( [ -d /sys/class/net/wlan0 ] && echo ok || echo pending ))" >> "$LOG"
 fi
 
 # Ensure esoc/subsys sysfs nodes are world-readable for modem/wifi/GNSS daemons
