@@ -6,6 +6,7 @@
  * (BT_EN GPIO + QCA6390 PMU regulators) to mainline pwrseq-qcom-wcn.
  */
 
+#include <linux/delay.h>
 #include <linux/fs.h>
 #include <linux/miscdevice.h>
 #include <linux/module.h>
@@ -49,16 +50,20 @@ static long btpower_ioctl(struct file *file, unsigned int cmd, unsigned long arg
 		if (arg == 1) {
 			if (!ctx->powered) {
 				ret = pwrseq_power_on(ctx->pwrseq);
-				if (!ret)
+				if (!ret) {
 					ctx->powered = true;
+					msleep(50);
+				}
 				else
 					dev_err(ctx->dev, "pwrseq_power_on failed: %d\n", ret);
 			}
 		} else if (arg == 0) {
 			if (ctx->powered) {
 				ret = pwrseq_power_off(ctx->pwrseq);
-				if (!ret)
+				if (!ret) {
 					ctx->powered = false;
+					msleep(50);
+				}
 				else
 					dev_err(ctx->dev, "pwrseq_power_off failed: %d\n", ret);
 			}

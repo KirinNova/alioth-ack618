@@ -17,6 +17,9 @@ ALIOTH_COMPAT_FILES = [
     "drivers/bus/mhi/host/init.c",
     "drivers/bus/mhi/host/main.c",
     "drivers/bus/mhi/host/pci_generic.c",
+    "drivers/pci/controller/dwc/pcie-designware-host.c",
+    "drivers/net/mhi_net.c",
+    "drivers/net/wwan/mhi_wwan_ctrl.c",
     # Clocks (fixes disp_cc_mdss_pclk0_clk_src 1.10 Gbps frac table & dispcc boot handoff)
     "drivers/clk/qcom/clk-rcg2.c",
     "drivers/clk/qcom/dispcc-sm8250.c",
@@ -1101,6 +1104,493 @@ def patch_selinux_firmware_load_compat(src: Path) -> None:
     print(f"Patched {hooks_c}: bypassed missing Android 15 system:firmware_load check (FILE__READ stays enforced)")
 
 
+
+def patch_wwan_core_alioth_chunking(src: Path) -> None:
+    """Split >32 KiB write() calls on WWAN FIREHOSE/FASTBOOT ports for alioth SDX55M.
+
+    Matches 4.19 mhi_uci.c so stock /vendor/bin/ks transfers all 17 SDX55M Sahara
+    images directly over /dev/wwan0firehose0 without -EMSGSIZE or LD_PRELOAD.
+    """
+    wc_c = src / "drivers/net/wwan/wwan_core.c"
+    ws = wc_c.read_text(encoding="utf-8")
+    if "alioth: split >32 KiB write()" in ws:
+        return
+
+    inc_anchor = "#include <linux/poll.h>\n"
+    if "#include <linux/of.h>" not in ws:
+        if inc_anchor not in ws:
+            sys.exit(f"ERROR: poll.h include anchor not found in {wc_c}")
+        ws = ws.replace(inc_anchor, inc_anchor + "#include <linux/of.h>\n", 1)
+
+    fn_anchor = (
+        "	ret = wwan_wait_tx(port, !!(filp->f_flags & O_NONBLOCK));\n"
+        "	if (ret)\n"
+        "		return ret;\n"
+    )
+    fn_repl = (
+        "	/* alioth: split >32 KiB write() on SAHARA/EFS ports (4.19 mhi_uci parity) */\n"
+        "	if (of_machine_is_compatible(\"xiaomi,alioth\") &&\n"
+        "	    (port->type == WWAN_PORT_FIREHOSE || port->type == WWAN_PORT_FASTBOOT) &&\n"
+        "	    count > 0x8000) {\n"
+        "		size_t sent = 0;\n\n"
+        "		while (sent < count) {\n"
+        "			size_t chunk = min_t(size_t, count - sent, 0x8000);\n\n"
+        "			ret = wwan_wait_tx(port, !!(filp->f_flags & O_NONBLOCK));\n"
+        "			if (ret)\n"
+        "				return sent ? (ssize_t)sent : ret;\n\n"
+        "			skb = alloc_skb(chunk + port->headroom_len, GFP_KERNEL);\n"
+        "			if (!skb)\n"
+        "				return sent ? (ssize_t)sent : -ENOMEM;\n"
+        "			skb_reserve(skb, port->headroom_len);\n"
+        "			if (copy_from_user(skb_put(skb, chunk), buf + sent, chunk)) {\n"
+        "				kfree_skb(skb);\n"
+        "				return sent ? (ssize_t)sent : -EFAULT;\n"
+        "			}\n"
+        "			ret = wwan_port_op_tx(port, skb, !!(filp->f_flags & O_NONBLOCK));\n"
+        "			if (ret) {\n"
+        "				kfree_skb(skb);\n"
+        "				return sent ? (ssize_t)sent : ret;\n"
+        "			}\n"
+        "			sent += chunk;\n"
+        "		}\n"
+        "		return (ssize_t)sent;\n"
+        "	}\n\n"
+        + fn_anchor
+    )
+    if fn_anchor not in ws:
+        sys.exit(f"ERROR: wwan_port_fops_write anchor not found in {wc_c}")
+    ws = ws.replace(fn_anchor, fn_repl, 1)
+    wc_c.write_text(ws, encoding="utf-8")
+    print(f"Patched {wc_c}: alioth <=32 KiB chunked writes on FIREHOSE/FASTBOOT")
+
+
+def patch_qcom_geni_bt_ioctl(src: Path) -> None:
+    """Support vendor QTI Bluetooth TIOCPMGET/TIOCPMPUT/TIOCPMACT ioctls on uart6.
+
+    Adapted from lmi kernel-6.18-main lmi-radio.patch; strictly scoped to UARTs
+    tagged with xiaomi,alioth-bt-uart in DT.
+    """
+    gs_c = src / "drivers/tty/serial/qcom_geni_serial.c"
+    gs = gs_c.read_text(encoding="utf-8")
+    if "alioth_bt_vote" in gs:
+        return
+
+    struct_anchor = "	bool suspended_clks_off;\n"
+    if struct_anchor not in gs:
+        sys.exit(f"ERROR: suspended_clks_off anchor not found in {gs_c}")
+    gs = gs.replace(struct_anchor, struct_anchor + "	bool alioth_bt_vote;\n", 1)
+
+    shut_anchor = (
+        "static void qcom_geni_serial_shutdown(struct uart_port *uport)\n"
+        "{\n"
+        "	disable_irq(uport->irq);\n"
+    )
+    shut_repl = (
+        "static void qcom_geni_serial_shutdown(struct uart_port *uport)\n"
+        "{\n"
+        "	struct qcom_geni_serial_port *port = to_dev_port(uport);\n\n"
+        "	if (port->alioth_bt_vote) {\n"
+        "		clk_disable_unprepare(port->se.clk);\n"
+        "		port->alioth_bt_vote = false;\n"
+        "	}\n"
+        "	disable_irq(uport->irq);\n"
+    )
+    if shut_anchor not in gs:
+        sys.exit(f"ERROR: qcom_geni_serial_shutdown anchor not found in {gs_c}")
+    gs = gs.replace(shut_anchor, shut_repl, 1)
+
+    ops_anchor = "static const struct uart_ops qcom_geni_uart_pops = {\n"
+    ops_repl = (
+        "static int alioth_geni_bt_ioctl(struct uart_port *uport, unsigned int cmd,\n"
+        "				unsigned long arg)\n"
+        "{\n"
+        "	struct qcom_geni_serial_port *port = to_dev_port(uport);\n"
+        "	int ret;\n\n"
+        "	if (!of_property_read_bool(uport->dev->of_node, \"xiaomi,alioth-bt-uart\"))\n"
+        "		return -ENOIOCTLCMD;\n"
+        "	switch (cmd) {\n"
+        "	case 0x544d: /* TIOCPMGET */\n"
+        "		if (port->alioth_bt_vote)\n"
+        "			return 0;\n"
+        "		ret = clk_prepare_enable(port->se.clk);\n"
+        "		if (!ret)\n"
+        "			port->alioth_bt_vote = true;\n"
+        "		return ret;\n"
+        "	case 0x544e: /* TIOCPMPUT */\n"
+        "		if (port->alioth_bt_vote) {\n"
+        "			clk_disable_unprepare(port->se.clk);\n"
+        "			port->alioth_bt_vote = false;\n"
+        "		}\n"
+        "		return 0;\n"
+        "	case 0x544f: /* TIOCPMACT */\n"
+        "		return !READ_ONCE(port->suspended_clks_off);\n"
+        "	default:\n"
+        "		return -ENOIOCTLCMD;\n"
+        "	}\n"
+        "}\n\n"
+        "static const struct uart_ops qcom_geni_uart_pops = {\n"
+        "	.ioctl = alioth_geni_bt_ioctl,\n"
+    )
+    if ops_anchor not in gs:
+        sys.exit(f"ERROR: qcom_geni_uart_pops anchor not found in {gs_c}")
+    gs = gs.replace(ops_anchor, ops_repl, 1)
+
+    gs_c.write_text(gs, encoding="utf-8")
+    print(f"Patched {gs_c}: vendor BT TIOCPMGET/TIOCPMPUT/TIOCPMACT ioctl support")
+
+
+
+
+def patch_drm_atomic_power_timeout(src: Path) -> None:
+    """Allow 2000ms flip_done wait during CRTC power transitions (screen on/off).
+
+    Adapted from K30 Pro (lmi) kernel-6.18-main psyche-lmi.patch: panel sleep-out/
+    sleep-in takes ~120ms, exceeding psyche_wait_flip_done's fixed 100ms timeout
+    and returning -EBUSY on screen wake/sleep. Normal frame flips stay at 100ms.
+    """
+    ah_c = src / "drivers/gpu/drm/drm_atomic_helper.c"
+    ah = ah_c.read_text(encoding="utf-8")
+    if "msecs_to_jiffies(power ? 2000 : 100)" in ah:
+        return
+
+    old_wait = (
+        "static int psyche_wait_flip_done(struct drm_device *dev,\n"
+        "\t\t\t\t struct drm_crtc_commit *commit)\n"
+        "{\n"
+        "\tlong ret;\n"
+        "\n"
+        "\tif (!dev || !dev->driver || strcmp(dev->driver->name, \"msm_drm\") ||\n"
+        "\t    !(of_machine_is_compatible(\"xiaomi,psyche\") || of_machine_is_compatible(\"xiaomi,alioth\")))\n"
+        "\t\treturn -EBUSY;\n"
+        "\n"
+        "\tret = wait_for_completion_interruptible_timeout(&commit->flip_done,\n"
+        "\t\t\t\t\t\t\tmsecs_to_jiffies(100));\n"
+    )
+    new_wait = (
+        "static int psyche_wait_flip_done(struct drm_device *dev,\n"
+        "\t\t\t\t struct drm_crtc_commit *commit, bool power)\n"
+        "{\n"
+        "\tlong ret;\n"
+        "\n"
+        "\tif (!dev || !dev->driver || strcmp(dev->driver->name, \"msm_drm\") ||\n"
+        "\t    !(of_machine_is_compatible(\"xiaomi,psyche\") || of_machine_is_compatible(\"xiaomi,alioth\")))\n"
+        "\t\treturn -EBUSY;\n"
+        "\n"
+        "\tret = wait_for_completion_interruptible_timeout(&commit->flip_done,\n"
+        "\t\t\t\t\t\t\tmsecs_to_jiffies(power ? 2000 : 100));\n"
+    )
+    if old_wait not in ah:
+        sys.exit(f"ERROR: psyche_wait_flip_done anchor not found in {ah_c}")
+    ah = ah.replace(old_wait, new_wait, 1)
+
+    old_stall = (
+        "static int stall_checks(struct drm_crtc *crtc, bool nonblock)\n"
+    )
+    new_stall = (
+        "static int stall_checks(struct drm_crtc *crtc, bool nonblock, bool power)\n"
+    )
+    if old_stall not in ah:
+        sys.exit(f"ERROR: stall_checks signature anchor not found in {ah_c}")
+    ah = ah.replace(old_stall, new_stall, 1)
+
+    old_call = "int wret = psyche_wait_flip_done(crtc->dev, prev_commit);"
+    new_call = "int wret = psyche_wait_flip_done(crtc->dev, prev_commit, power);"
+    if old_call not in ah:
+        sys.exit(f"ERROR: psyche_wait_flip_done call anchor not found in {ah_c}")
+    ah = ah.replace(old_call, new_call, 1)
+
+    old_setup = "\t\tret = stall_checks(crtc, nonblock);\n"
+    new_setup = (
+        "\t\tret = stall_checks(crtc, nonblock,\n"
+        "\t\t\t\t   old_crtc_state->active_changed ||\n"
+        "\t\t\t\t   new_crtc_state->active_changed ||\n"
+        "\t\t\t\t   old_crtc_state->active != new_crtc_state->active);\n"
+    )
+    if old_setup not in ah:
+        sys.exit(f"ERROR: stall_checks call anchor not found in {ah_c}")
+    ah = ah.replace(old_setup, new_setup, 1)
+
+    # The helper gained a power argument; keep the connector/plane nonblocking
+    # commit checks on the normal 100 ms timeout.
+    for old_3arg, new_3arg in (
+        (
+            "ret = psyche_wait_flip_done(conn->dev, old_conn_state->commit);",
+            "ret = psyche_wait_flip_done(conn->dev, old_conn_state->commit, false);",
+        ),
+        (
+            "ret = psyche_wait_flip_done(plane->dev, old_plane_state->commit);",
+            "ret = psyche_wait_flip_done(plane->dev, old_plane_state->commit, false);",
+        ),
+    ):
+        if old_3arg not in ah:
+            sys.exit(f"ERROR: psyche_wait_flip_done secondary call anchor not found in {ah_c}")
+        ah = ah.replace(old_3arg, new_3arg, 1)
+
+    ah_c.write_text(ah, encoding="utf-8")
+    print(f"Patched {ah_c}: 2000ms flip_done timeout on CRTC power transitions")
+
+
+def patch_mhi_pci_alioth_sdx55(src: Path) -> None:
+    """Port K30 Pro (lmi) SDX55M baseband fixes into mhi/host/pci_generic.c:
+    1. Register /dev/esoc-0 (esoc-dev class) with ESOC_GET_STATUS/ESOC_GET_ERR_FATAL ioctls
+       reading mdm2ap-status / mdm2ap-errfatal GPIOs for vendor mdm_helper & libmdmdetect.
+    2. Track Mission Mode state in alioth_sdx_online so subsys0/state reports OFFLINE until
+       MHI_CB_EE_MISSION_MODE (instead of hardcoded ONLINE).
+    3. Disable PCIe ASPM L1/L1.1/L1.2 + CLKPM on alioth SDX55M so Sahara firmware download
+       and AMSS runtime never drop due to L1/L1.2 link entry.
+    """
+    pg_c = src / "drivers/bus/mhi/host/pci_generic.c"
+    pg = pg_c.read_text(encoding="utf-8")
+    if "alioth_add_esoc_port" in pg:
+        return
+
+    inc_anchor = "#include <linux/device.h>\n"
+    inc_add = (
+        "#include <linux/compat.h>\n"
+        "#include <linux/device.h>\n"
+        "#include <linux/fs.h>\n"
+        "#include <linux/uaccess.h>\n"
+    )
+    if inc_anchor not in pg:
+        sys.exit(f"ERROR: header include anchor not found in {pg_c}")
+    pg = pg.replace(inc_anchor, inc_add, 1)
+
+    # 1. Dynamic subsys0/state + /dev/esoc-0 chardev helpers right before state_show
+    state_anchor = (
+        "static ssize_t state_show(struct device *dev, struct device_attribute *attr, char *buf)\n"
+        "{\n"
+        "\treturn sysfs_emit(buf, \"ONLINE\\n\");\n"
+        "}\n"
+    )
+    state_repl = (
+        "#define ALIOTH_ESOC_GET_STATUS\t\t_IOR(0xcc, 4, unsigned int)\n"
+        "#define ALIOTH_ESOC_GET_ERR_FATAL\t_IOR(0xcc, 5, unsigned int)\n"
+        "static DEFINE_MUTEX(alioth_esoc_port_lock);\n"
+        "static struct gpio_desc *alioth_mdm_inputs[2];\n"
+        "static struct class *alioth_esoc_port_class;\n"
+        "static int alioth_esoc_port_major;\n"
+        "static bool alioth_sdx_online;\n"
+        "\n"
+        "static long alioth_esoc_ioctl(struct file *file, unsigned int cmd, unsigned long arg)\n"
+        "{\n"
+        "\tstruct gpio_desc *line;\n"
+        "\tint value;\n"
+        "\n"
+        "\tif (cmd != ALIOTH_ESOC_GET_STATUS && cmd != ALIOTH_ESOC_GET_ERR_FATAL)\n"
+        "\t\treturn -ENOTTY;\n"
+        "\tmutex_lock(&alioth_esoc_port_lock);\n"
+        "\tline = alioth_mdm_inputs[cmd == ALIOTH_ESOC_GET_STATUS];\n"
+        "\tvalue = line ? gpiod_get_value_cansleep(line) : -ENODEV;\n"
+        "\tmutex_unlock(&alioth_esoc_port_lock);\n"
+        "\tif (value < 0)\n"
+        "\t\treturn value;\n"
+        "\treturn put_user((unsigned int)value, (unsigned int __user *)arg);\n"
+        "}\n"
+        "\n"
+        "static const struct file_operations alioth_esoc_ops = {\n"
+        "\t.owner = THIS_MODULE,\n"
+        "\t.unlocked_ioctl = alioth_esoc_ioctl,\n"
+        "#ifdef CONFIG_COMPAT\n"
+        "\t.compat_ioctl = compat_ptr_ioctl,\n"
+        "#endif\n"
+        "};\n"
+        "\n"
+        "static void alioth_remove_esoc_port(void *data)\n"
+        "{\n"
+        "\tmutex_lock(&alioth_esoc_port_lock);\n"
+        "\talioth_mdm_inputs[0] = NULL;\n"
+        "\talioth_mdm_inputs[1] = NULL;\n"
+        "\tmutex_unlock(&alioth_esoc_port_lock);\n"
+        "\tif (alioth_esoc_port_class) {\n"
+        "\t\tdevice_destroy(alioth_esoc_port_class, MKDEV(alioth_esoc_port_major, 0));\n"
+        "\t\t__unregister_chrdev(alioth_esoc_port_major, 0, 1, \"alioth_esoc\");\n"
+        "\t\tclass_destroy(alioth_esoc_port_class);\n"
+        "\t\talioth_esoc_port_class = NULL;\n"
+        "\t}\n"
+        "}\n"
+        "\n"
+        "static int alioth_add_esoc_port(struct device *parent, struct device *esoc,\n"
+        "\t\t\t\tstruct gpio_desc *err, struct gpio_desc *status)\n"
+        "{\n"
+        "\tstruct device *port;\n"
+        "\tint ret;\n"
+        "\n"
+        "\tif (!device_is_registered(esoc))\n"
+        "\t\treturn -ENODEV;\n"
+        "\tif (alioth_esoc_port_class) {\n"
+        "\t\tmutex_lock(&alioth_esoc_port_lock);\n"
+        "\t\talioth_mdm_inputs[0] = err;\n"
+        "\t\talioth_mdm_inputs[1] = status;\n"
+        "\t\tmutex_unlock(&alioth_esoc_port_lock);\n"
+        "\t\treturn 0;\n"
+        "\t}\n"
+        "\talioth_esoc_port_class = class_create(\"esoc-dev\");\n"
+        "\tif (IS_ERR(alioth_esoc_port_class)) {\n"
+        "\t\tret = PTR_ERR(alioth_esoc_port_class);\n"
+        "\t\talioth_esoc_port_class = NULL;\n"
+        "\t\treturn ret;\n"
+        "\t}\n"
+        "\talioth_esoc_port_major = __register_chrdev(0, 0, 1, \"alioth_esoc\", &alioth_esoc_ops);\n"
+        "\tif (alioth_esoc_port_major < 0) {\n"
+        "\t\tret = alioth_esoc_port_major;\n"
+        "\t\tclass_destroy(alioth_esoc_port_class);\n"
+        "\t\talioth_esoc_port_class = NULL;\n"
+        "\t\treturn ret;\n"
+        "\t}\n"
+        "\tport = device_create(alioth_esoc_port_class, esoc,\n"
+        "\t\t\t     MKDEV(alioth_esoc_port_major, 0), NULL, \"esoc-0\");\n"
+        "\tif (IS_ERR(port)) {\n"
+        "\t\tret = PTR_ERR(port);\n"
+        "\t\t__unregister_chrdev(alioth_esoc_port_major, 0, 1, \"alioth_esoc\");\n"
+        "\t\tclass_destroy(alioth_esoc_port_class);\n"
+        "\t\talioth_esoc_port_class = NULL;\n"
+        "\t\treturn ret;\n"
+        "\t}\n"
+        "\tmutex_lock(&alioth_esoc_port_lock);\n"
+        "\talioth_mdm_inputs[0] = err;\n"
+        "\talioth_mdm_inputs[1] = status;\n"
+        "\tmutex_unlock(&alioth_esoc_port_lock);\n"
+        "\treturn devm_add_action_or_reset(parent, alioth_remove_esoc_port, NULL);\n"
+        "}\n"
+        "\n"
+        "static ssize_t state_show(struct device *dev, struct device_attribute *attr, char *buf)\n"
+        "{\n"
+        "\tif (of_machine_is_compatible(\"xiaomi,alioth\"))\n"
+        "\t\treturn sysfs_emit(buf, \"%s\\n\", READ_ONCE(alioth_sdx_online) ? \"ONLINE\" : \"OFFLINE\");\n"
+        "\treturn sysfs_emit(buf, \"ONLINE\\n\");\n"
+        "}\n"
+    )
+    if state_anchor not in pg:
+        sys.exit(f"ERROR: state_show anchor not found in {pg_c}")
+    pg = pg.replace(state_anchor, state_repl, 1)
+
+    # 2. Update alioth_sdx_online in mhi_pci_status_cb
+    cb_sys_anchor = (
+        "\tcase MHI_CB_SYS_ERROR:\n"
+        "\t\tdev_warn(&pdev->dev, \"firmware crashed (%u)\\n\", cb);\n"
+        "\t\tpm_runtime_forbid(&pdev->dev);\n"
+        "\t\tbreak;\n"
+        "\tcase MHI_CB_EE_MISSION_MODE:\n"
+        "\t\tpm_runtime_allow(&pdev->dev);\n"
+        "\t\tbreak;\n"
+    )
+    cb_sys_repl = (
+        "\tcase MHI_CB_SYS_ERROR:\n"
+        "\t\tWRITE_ONCE(alioth_sdx_online, false);\n"
+        "\t\tdev_warn(&pdev->dev, \"firmware crashed (%u)\\n\", cb);\n"
+        "\t\tpm_runtime_forbid(&pdev->dev);\n"
+        "\t\tbreak;\n"
+        "\tcase MHI_CB_EE_MISSION_MODE:\n"
+        "\t\tWRITE_ONCE(alioth_sdx_online, true);\n"
+        "\t\tpm_runtime_allow(&pdev->dev);\n"
+        "\t\tbreak;\n"
+    )
+    if cb_sys_anchor not in pg:
+        sys.exit(f"ERROR: mhi_pci_status_cb anchor not found in {pg_c}")
+    pg = pg.replace(cb_sys_anchor, cb_sys_repl, 1)
+
+    cb_fat_anchor = "\tcase MHI_CB_FATAL_ERROR:\n\t\tmhi_sat_fatal(mhi_cntrl);\n"
+    cb_fat_repl = (
+        "\tcase MHI_CB_FATAL_ERROR:\n"
+        "\t\tWRITE_ONCE(alioth_sdx_online, false);\n"
+        "\t\tmhi_sat_fatal(mhi_cntrl);\n"
+    )
+    if cb_fat_anchor not in pg:
+        sys.exit(f"ERROR: MHI_CB_FATAL_ERROR anchor not found in {pg_c}")
+    pg = pg.replace(cb_fat_anchor, cb_fat_repl, 1)
+
+    # 3. Disable ASPM L1/L1.1/L1.2 on alioth + wire /dev/esoc-0 in mhi_pci_probe
+    probe_anchor = (
+        "\tif (info == &mhi_qcom_sdx55_info && psyche_is_sdx55m(pdev)) {\n"
+        "\t\tstruct iommu_domain *dom = iommu_get_domain_for_dev(&pdev->dev);\n"
+        "\t\tstruct device_node *mdm_np = of_find_compatible_node(NULL, NULL, \"qcom,ext-sdx55m\");\n"
+        "\n"
+        "\t\tpdev->dev.dma_coherent = true;\n"
+        "\t\t/*\n"
+        "\t\t * Match stock psyche PCIe2 policy (qcom,no-l0s-supported,\n"
+        "\t\t * LNKCAP.CLKPM=0, L1SS_CAP=0x461f, LTR_EN=1): disable L0s and\n"
+        "\t\t * CLKPM while enabling L1 + L1.1/L1.2 (ASPM and PCI-PM) so the\n"
+        "\t\t * Gen3 x2 link can enter L1.2 and deassert CLKREQ# when idle.\n"
+        "\t\t */\n"
+        "\t\tpci_disable_link_state(pdev, PCIE_LINK_STATE_L0S |\n"
+        "\t\t\t\t\t     PCIE_LINK_STATE_CLKPM);\n"
+        "\t\tpci_enable_link_state(pdev, PCIE_LINK_STATE_L1 |\n"
+        "\t\t\t\t\t    PCIE_LINK_STATE_L1_1 |\n"
+        "\t\t\t\t\t    PCIE_LINK_STATE_L1_2 |\n"
+        "\t\t\t\t\t    PCIE_LINK_STATE_L1_1_PCIPM |\n"
+        "\t\t\t\t\t    PCIE_LINK_STATE_L1_2_PCIPM);\n"
+    )
+    probe_repl = (
+        "\tif (info == &mhi_qcom_sdx55_info && psyche_is_sdx55m(pdev)) {\n"
+        "\t\tstruct iommu_domain *dom = iommu_get_domain_for_dev(&pdev->dev);\n"
+        "\t\tstruct device_node *mdm_np = of_find_compatible_node(NULL, NULL, \"qcom,ext-sdx55m\");\n"
+        "\t\tstruct gpio_desc *alioth_mstat = NULL, *alioth_merr = NULL;\n"
+        "\n"
+        "\t\tWRITE_ONCE(alioth_sdx_online, false);\n"
+        "\t\tpdev->dev.dma_coherent = true;\n"
+        "\t\tif (of_machine_is_compatible(\"xiaomi,alioth\")) {\n"
+        "\t\t\tpci_disable_link_state(pdev, PCIE_LINK_STATE_L0S |\n"
+        "\t\t\t\t\t\t     PCIE_LINK_STATE_L1 |\n"
+        "\t\t\t\t\t\t     PCIE_LINK_STATE_L1_1 |\n"
+        "\t\t\t\t\t\t     PCIE_LINK_STATE_L1_2 |\n"
+        "\t\t\t\t\t\t     PCIE_LINK_STATE_CLKPM);\n"
+        "\t\t} else {\n"
+        "\t\t\tpci_disable_link_state(pdev, PCIE_LINK_STATE_L0S |\n"
+        "\t\t\t\t\t\t     PCIE_LINK_STATE_CLKPM);\n"
+        "\t\t\tpci_enable_link_state(pdev, PCIE_LINK_STATE_L1 |\n"
+        "\t\t\t\t\t\t    PCIE_LINK_STATE_L1_1 |\n"
+        "\t\t\t\t\t\t    PCIE_LINK_STATE_L1_2 |\n"
+        "\t\t\t\t\t\t    PCIE_LINK_STATE_L1_1_PCIPM |\n"
+        "\t\t\t\t\t\t    PCIE_LINK_STATE_L1_2_PCIPM);\n"
+        "\t\t}\n"
+    )
+    if probe_anchor not in pg:
+        sys.exit(f"ERROR: mhi_pci_probe SDX55M link state anchor not found in {pg_c}")
+    pg = pg.replace(probe_anchor, probe_repl, 1)
+
+    gpio_anchor = (
+        "\t\t\tof_node_put(mdm_np);\n"
+        "\t\t}\n"
+    )
+    gpio_repl = (
+        "\t\t\tif (!IS_ERR(g_mstat))\n"
+        "\t\t\t\talioth_mstat = g_mstat;\n"
+        "\t\t\tif (!IS_ERR(g_merr))\n"
+        "\t\t\t\talioth_merr = g_merr;\n"
+        "\t\t\tof_node_put(mdm_np);\n"
+        "\t\t}\n"
+    )
+    if gpio_anchor not in pg:
+        sys.exit(f"ERROR: mdm_np of_node_put anchor not found in {pg_c}")
+    pg = pg.replace(gpio_anchor, gpio_repl, 1)
+
+    esoc_reg_anchor = "\t\tpsyche_sdx55m_register_esoc_sysfs(&pdev->dev);\n"
+    esoc_reg_repl = (
+        "\t\tpsyche_sdx55m_register_esoc_sysfs(&pdev->dev);\n"
+        "\t\tif (of_machine_is_compatible(\"xiaomi,alioth\")) {\n"
+        "\t\t\tint eret = alioth_add_esoc_port(&pdev->dev, &psyche_esoc0_dev,\n"
+        "\t\t\t\t\t\t\talioth_merr, alioth_mstat);\n"
+        "\t\t\tdev_info(&pdev->dev, \"alioth sdx55m: /dev/esoc-0 register ret=%d\\n\", eret);\n"
+        "\t\t}\n"
+    )
+    if esoc_reg_anchor not in pg:
+        sys.exit(f"ERROR: psyche_sdx55m_register_esoc_sysfs call anchor not found in {pg_c}")
+    pg = pg.replace(esoc_reg_anchor, esoc_reg_repl, 1)
+
+    td_anchor = "\tpsyche_sleep_unregister(mhi_pdev);\n"
+    td_repl = (
+        "\tif (psyche_is_sdx55m(pdev))\n"
+        "\t\tWRITE_ONCE(alioth_sdx_online, false);\n"
+        "\tpsyche_sleep_unregister(mhi_pdev);\n"
+    )
+    if td_anchor not in pg:
+        sys.exit(f"ERROR: mhi_pci_teardown anchor not found in {pg_c}")
+    pg = pg.replace(td_anchor, td_repl, 1)
+
+    pg_c.write_text(pg, encoding="utf-8")
+    print(f"Patched {pg_c}: alioth SDX55M /dev/esoc-0, Mission-Mode subsys0/state, ASPM L1/L1.2 disable")
+
+
 def main() -> None:
     if len(sys.argv) != 2:
         sys.exit(f"Usage: {sys.argv[0]} <kernel-src-dir>")
@@ -1117,6 +1607,10 @@ def main() -> None:
     patch_build_fixes(src)
     patch_sde_property_handlers(src)
     patch_dpu_e2big_diag(src)
+    patch_wwan_core_alioth_chunking(src)
+    patch_qcom_geni_bt_ioctl(src)
+    patch_drm_atomic_power_timeout(src)
+    patch_mhi_pci_alioth_sdx55(src)
 
 
 if __name__ == "__main__":

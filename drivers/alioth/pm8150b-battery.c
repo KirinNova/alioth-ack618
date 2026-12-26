@@ -30,6 +30,22 @@
 #define SMB5_CHGR_INHIBIT			6
 #define SMB5_CHGR_DISABLE			7
 #define SMB5_CHGR_FAST_CHARGE_CURRENT_CFG	0x1061	/* 50 mA / LSB */
+#define SMB5_CHGR_FLOAT_VOLTAGE_CFG		0x1070	/* 3600 mV + 10 mV / LSB */
+#define SMB5_FV_MIN_UV				3600000
+#define SMB5_FV_STEP_UV				10000
+#define SMB5_FV_NORMAL_UV			4450000
+#define SMB5_FV_WARM_UV				4350000
+
+/* SW JEITA zones matching 4.19 alioth-sm8250.dtsi (cool=15.0C, warm=48.0C) */
+enum pm8150b_jeita_zone {
+	JEITA_COLD_CUTOFF = 0,	/* <= 0.0C (recover >= 2.0C): charging disabled */
+	JEITA_VERY_COLD,	/* 0.0..5.0C: max 500 mA */
+	JEITA_COOL,		/* 5.0..15.0C: max 1500 mA */
+	JEITA_NORMAL,		/* 15.0..42.0C: max 3000 mA, FV 4.45V */
+	JEITA_WARM,		/* 42.0..45.0C: max 1500 mA, FV 4.45V */
+	JEITA_WARM_HIGH,	/* 45.0..48.0C: max 1000 mA, FV 4.35V */
+	JEITA_HOT_CUTOFF,	/* >= 48.0C (recover <= 45.0C): charging disabled */
+};
 #define SMB5_CHGR_CHARGING_ENABLE_CMD		0x1042
 #define SMB5_CHARGING_ENABLE_CMD_BIT		BIT(0)
 
@@ -121,6 +137,8 @@ struct pm8150b_batt {
 	int fcc_ua;
 	int last_soc;
 	int last_chg_status;
+	enum pm8150b_jeita_zone jeita_zone;
+	int fv_uv;
 	int offline_debounce;
 	unsigned long last_icl_retry;
 	unsigned long last_batt_notify;
@@ -136,6 +154,91 @@ static int pm8150b_read_u16(struct regmap *rm, unsigned int reg, u16 *out)
 		return ret;
 	*out = (u16)buf[0] | ((u16)buf[1] << 8);
 	return 0;
+}
+
+static int pm8150b_read_temp_decidegc(struct pm8150b_batt *b, int *temp_out)
+{
+	u16 u16val = 0;
+	int temp;
+	int ret;
+
+	ret = pm8150b_read_u16(b->regmap, FG_BATT_INFO_BATT_TEMP_LSB, &u16val);
+	if (ret)
+		return ret;
+	/* 0.0625 K per LSB -> tenths of deg C */
+	temp = (int)(((s32)u16val * 625) / 1000 - 2731);
+	if (temp < -400 || temp > 800)
+		temp = 250;
+	*temp_out = temp;
+	return 0;
+}
+
+static enum pm8150b_jeita_zone pm8150b_eval_jeita(struct pm8150b_batt *b, int temp)
+{
+	enum pm8150b_jeita_zone prev = b->jeita_zone;
+
+	/* Hard cutoffs with hysteresis so charging never chatters at boundaries */
+	if (temp <= 0 || (prev == JEITA_COLD_CUTOFF && temp < 20))
+		return JEITA_COLD_CUTOFF;
+	if (temp >= 480 || (prev == JEITA_HOT_CUTOFF && temp > 450))
+		return JEITA_HOT_CUTOFF;
+	if (temp < 50)
+		return JEITA_VERY_COLD;
+	if (temp < 150)
+		return JEITA_COOL;
+	if (temp >= 450)
+		return JEITA_WARM_HIGH;
+	if (temp >= 420)
+		return JEITA_WARM;
+	return JEITA_NORMAL;
+}
+
+static int pm8150b_jeita_health(enum pm8150b_jeita_zone zone)
+{
+	switch (zone) {
+	case JEITA_COLD_CUTOFF:
+		return POWER_SUPPLY_HEALTH_COLD;
+	case JEITA_VERY_COLD:
+	case JEITA_COOL:
+		return POWER_SUPPLY_HEALTH_COOL;
+	case JEITA_WARM:
+	case JEITA_WARM_HIGH:
+		return POWER_SUPPLY_HEALTH_WARM;
+	case JEITA_HOT_CUTOFF:
+		return POWER_SUPPLY_HEALTH_OVERHEAT;
+	default:
+		return POWER_SUPPLY_HEALTH_GOOD;
+	}
+}
+
+static void pm8150b_jeita_limits(enum pm8150b_jeita_zone zone,
+				 bool *chg_en, int *max_ua, int *fv_uv)
+{
+	*chg_en = true;
+	*fv_uv = SMB5_FV_NORMAL_UV;
+	switch (zone) {
+	case JEITA_COLD_CUTOFF:
+	case JEITA_HOT_CUTOFF:
+		*chg_en = false;
+		*max_ua = 0;
+		break;
+	case JEITA_VERY_COLD:
+		*max_ua = 500000;
+		break;
+	case JEITA_COOL:
+		*max_ua = 1500000;
+		break;
+	case JEITA_WARM:
+		*max_ua = 1500000;
+		break;
+	case JEITA_WARM_HIGH:
+		*max_ua = 1000000;
+		*fv_uv = SMB5_FV_WARM_UV;
+		break;
+	default:
+		*max_ua = 3000000;
+		break;
+	}
 }
 
 static bool pm8150b_otg_active(struct pm8150b_batt *b)
@@ -224,7 +327,10 @@ static int pm8150b_batt_get_prop(struct power_supply *psy,
 		val->intval = 1;
 		return 0;
 	case POWER_SUPPLY_PROP_HEALTH:
-		val->intval = POWER_SUPPLY_HEALTH_GOOD;
+		val->intval = pm8150b_jeita_health(b->jeita_zone);
+		return 0;
+	case POWER_SUPPLY_PROP_CONSTANT_CHARGE_VOLTAGE_MAX:
+		val->intval = b->fv_uv ?: SMB5_FV_NORMAL_UV;
 		return 0;
 	case POWER_SUPPLY_PROP_TECHNOLOGY:
 		val->intval = POWER_SUPPLY_TECHNOLOGY_LIPO;
@@ -252,14 +358,7 @@ static int pm8150b_batt_get_prop(struct power_supply *psy,
 		val->intval = (int)(((s64)(s16)u16val * 488281LL) / 1000LL);
 		return 0;
 	case POWER_SUPPLY_PROP_TEMP:
-		ret = pm8150b_read_u16(b->regmap, FG_BATT_INFO_BATT_TEMP_LSB, &u16val);
-		if (ret)
-			return ret;
-		/* 0.0625 K per LSB -> tenths of deg C */
-		val->intval = (int)(((s32)u16val * 625) / 1000 - 2731);
-		if (val->intval < -400 || val->intval > 800)
-			val->intval = 250;
-		return 0;
+		return pm8150b_read_temp_decidegc(b, &val->intval);
 	case POWER_SUPPLY_PROP_CHARGE_FULL_DESIGN:
 	case POWER_SUPPLY_PROP_CHARGE_FULL:
 		val->intval = 4520000;
@@ -346,6 +445,8 @@ static void pm8150b_configure_charger(struct pm8150b_batt *b)
 	bool wls_online = pm8150b_wls_online(b);
 	bool pd_active = false;
 	int pd_uv = 0, pd_ua = 0;
+	int batt_temp = 250, jeita_max_ua = 3000000, target_fv_uv = SMB5_FV_NORMAL_UV;
+	bool jeita_chg_en = true;
 
 	if (!pm8150b_usbin_present(b) || pm8150b_otg_active(b)) {
 		b->icl_ua = 0;
@@ -354,12 +455,22 @@ static void pm8150b_configure_charger(struct pm8150b_batt *b)
 		return;
 	}
 
-	/* Ensure USBIN is unsuspended and charging is enabled in HW */
+	/* Evaluate SW JEITA battery thermal protection before enabling charge */
+	if (!pm8150b_read_temp_decidegc(b, &batt_temp))
+		b->jeita_zone = pm8150b_eval_jeita(b, batt_temp);
+	pm8150b_jeita_limits(b->jeita_zone, &jeita_chg_en, &jeita_max_ua, &target_fv_uv);
+	b->fv_uv = target_fv_uv;
+
+	/* Always enforce safe 4.45V (4.35V warm) float voltage ceiling in HW */
+	regmap_write(b->regmap, SMB5_CHGR_FLOAT_VOLTAGE_CFG,
+		     (target_fv_uv - SMB5_FV_MIN_UV) / SMB5_FV_STEP_UV);
+
+	/* Keep USBIN unsuspended for system power path; gate battery charging by JEITA */
 	regmap_update_bits(b->regmap, SMB5_USBIN_CMD_IL,
 			   SMB5_USBIN_SUSPEND_BIT, 0);
 	regmap_update_bits(b->regmap, SMB5_CHGR_CHARGING_ENABLE_CMD,
 			   SMB5_CHARGING_ENABLE_CMD_BIT,
-			   SMB5_CHARGING_ENABLE_CMD_BIT);
+			   jeita_chg_en ? SMB5_CHARGING_ENABLE_CMD_BIT : 0);
 
 	/* Allow 5V to 12V adapters on USBIN */
 	regmap_write(b->regmap, SMB5_USBIN_ADAPTER_ALLOW_CFG,
@@ -429,6 +540,15 @@ static void pm8150b_configure_charger(struct pm8150b_batt *b)
 	regmap_update_bits(b->regmap, SMB5_USBIN_AICL_OPTIONS_CFG,
 			   SMB5_USBIN_AICL_EN_BIT | SMB5_USBIN_AICL_RERUN_EN_BIT,
 			   SMB5_USBIN_AICL_EN_BIT | SMB5_USBIN_AICL_RERUN_EN_BIT);
+
+	/* Apply SW JEITA thermal derating to FCC and ICL */
+	if (!jeita_chg_en) {
+		target_fcc_ua = 0;
+		target_icl_ua = min(target_icl_ua, 500000);
+	} else {
+		target_fcc_ua = min(target_fcc_ua, jeita_max_ua);
+		target_icl_ua = min(target_icl_ua, jeita_max_ua);
+	}
 
 	/* Keep USB51 (500mA) mode for 500mA SDP PC ports; High-Current mode for >500mA */
 	regmap_update_bits(b->regmap, SMB5_USBIN_ICL_OPTIONS,
@@ -533,6 +653,7 @@ static enum power_supply_property pm8150b_batt_props[] = {
 	POWER_SUPPLY_PROP_CAPACITY,
 	POWER_SUPPLY_PROP_VOLTAGE_NOW,
 	POWER_SUPPLY_PROP_VOLTAGE_MAX_DESIGN,
+	POWER_SUPPLY_PROP_CONSTANT_CHARGE_VOLTAGE_MAX,
 	POWER_SUPPLY_PROP_VOLTAGE_MIN_DESIGN,
 	POWER_SUPPLY_PROP_CURRENT_NOW,
 	POWER_SUPPLY_PROP_TEMP,
@@ -627,6 +748,8 @@ static void pm8150b_update_usb_wakeup(struct pm8150b_batt *b,
 		int pd_uv = 0, pd_ua = 0;
 		unsigned int icl_sts = 0;
 		bool icl_needs_retry = false;
+		enum pm8150b_jeita_zone new_zone = b->jeita_zone;
+		int temp_now = 250;
 
 		b->offline_debounce = 0;
 		pm8150b_query_tcpm(b, &pd_active, &pd_uv, &pd_ua);
@@ -639,7 +762,10 @@ static void pm8150b_update_usb_wakeup(struct pm8150b_batt *b,
 			b->last_icl_retry = jiffies;
 		}
 
-		if (!prev_online || path_changed ||
+		if (!pm8150b_read_temp_decidegc(b, &temp_now))
+			new_zone = pm8150b_eval_jeita(b, temp_now);
+
+		if (!prev_online || path_changed || new_zone != b->jeita_zone ||
 		    (!wls_online &&
 		     (usb_type != b->last_usb_type ||
 		      pd_active != b->last_pd_active ||
@@ -720,6 +846,8 @@ static int pm8150b_batt_probe(struct platform_device *pdev)
 	b->voltage_max_uv = 5000000;
 	b->last_soc = -1;
 	b->last_chg_status = -1;
+	b->jeita_zone = JEITA_NORMAL;
+	b->fv_uv = SMB5_FV_NORMAL_UV;
 	b->last_batt_notify = jiffies;
 	b->regmap = dev_get_regmap(pdev->dev.parent, NULL);
 	if (!b->regmap)
@@ -764,6 +892,8 @@ static int pm8150b_batt_probe(struct platform_device *pdev)
 	regmap_update_bits(b->regmap, SMB5_CHGR_CHARGING_ENABLE_CMD,
 			   SMB5_CHARGING_ENABLE_CMD_BIT,
 			   SMB5_CHARGING_ENABLE_CMD_BIT);
+	regmap_write(b->regmap, SMB5_CHGR_FLOAT_VOLTAGE_CFG,
+		     (SMB5_FV_NORMAL_UV - SMB5_FV_MIN_UV) / SMB5_FV_STEP_UV);
 	regmap_update_bits(b->regmap, SMB5_DCDC_OTG_CURRENT_LIMIT_CFG,
 			   0x07, SMB5_DCDC_OTG_1500MA);
 

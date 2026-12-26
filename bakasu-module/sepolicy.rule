@@ -104,3 +104,24 @@ allow kernel tmpfs lnk_file { read getattr }
 allow hal_bluetooth_default device lnk_file { read getattr }
 allow hal_bluetooth_default hci_attach_dev chr_file { open read write ioctl getattr }
 allow hal_bluetooth_default serial_device chr_file { open read write ioctl getattr }
+
+# 10. Lights HAL & SystemServer display brightness + torch LED sysfs access
+allow hal_light_default sysfs dir { search getattr open read }
+allow hal_light_default sysfs file { open read write getattr }
+allow hal_light_default sysfs lnk_file { read getattr }
+allow hal_light_default sysfs_leds dir { search getattr open read }
+allow hal_light_default sysfs_leds file { open read write getattr }
+allow hal_light_default vendor_sysfs_graphics dir { search getattr open read }
+allow hal_light_default vendor_sysfs_graphics file { open read write getattr }
+allow system_server vendor_sysfs_graphics file { open read write getattr }
+
+# 11. SDX55M /dev/esoc-0 chardev & rild sysfs access
+allow vendor_mdm_helper device chr_file { open read write ioctl getattr }
+allow vendor_per_mgr device chr_file { open read write ioctl getattr }
+allow vendor_rmt_storage device chr_file { open read write ioctl getattr }
+allow rild device chr_file { open read write ioctl getattr }
+allow rild sysfs dir { search getattr open read }
+allow rild sysfs file { open read getattr }
+
+# 12. NFC HAL access to /dev/nq-nci
+allow hal_nfc_default device chr_file { open read write ioctl getattr }

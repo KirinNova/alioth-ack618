@@ -328,6 +328,7 @@ static long goodix_ioctl(struct file *filp, unsigned int cmd, unsigned long arg)
 		break;
 	case 6: /* GF_IOC_DISABLE_SPI_CLK */
 	case 11: /* GF_IOC_ENTER_SLEEP_MODE */
+		break;
 	case 13: /* GF_IOC_REMOVE */
 		WRITE_ONCE(fp->nl_pid, 0);
 		goodix_release_hw_locked(fp);

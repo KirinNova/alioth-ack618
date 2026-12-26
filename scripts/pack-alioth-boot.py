@@ -254,6 +254,7 @@ def inject_standalone_payload(ramdisk, payload_dir, init_wrap_path, kgsl_ko_path
 
 DEFAULT_BOOT_CMDLINE = (
     "panic=0 "
+    "androidboot.selinux=enforcing "
     "psyche.ashmem=2 "
     "msm.skip_gpu=1 "
     "msm.psyche_dsi_stock_rate=1 "

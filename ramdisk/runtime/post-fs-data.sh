@@ -118,9 +118,12 @@ fi
 # so Lights HAL and QCOM SDM Composer can write brightness under SELinux Enforcing
 if [ -d /sys/class/backlight/panel0-backlight ]; then
     BL_DIR=$(readlink -f /sys/class/backlight/panel0-backlight 2>/dev/null || echo /sys/class/backlight/panel0-backlight)
-    chown system:system "$BL_DIR/brightness" 2>/dev/null || true
-    chmod 0664 "$BL_DIR/brightness" 2>/dev/null || true
-    chcon u:object_r:vendor_sysfs_graphics:s0 "$BL_DIR/brightness" "$BL_DIR/max_brightness" 2>/dev/null || true
+    for bf in brightness max_brightness bl_power; do
+        [ -e "$BL_DIR/$bf" ] || continue
+        chown system:system "$BL_DIR/$bf" 2>/dev/null || true
+        chmod 0664 "$BL_DIR/$bf" 2>/dev/null || true
+        chcon u:object_r:vendor_sysfs_graphics:s0 "$BL_DIR/$bf" 2>/dev/null || true
+    done
     echo "backlight labeled: $(ls -lZ "$BL_DIR/brightness" 2>/dev/null)" >> "$LOG"
 fi
 
@@ -149,7 +152,7 @@ fi
 for led in /sys/class/leds/*flash* /sys/class/leds/*torch*; do
     [ -d "$led" ] || continue
     LED_REAL=$(readlink -f "$led" 2>/dev/null || echo "$led")
-    for f in brightness max_brightness trigger flash_strobe flash_timeout; do
+    for f in brightness max_brightness trigger flash_strobe flash_timeout flash_brightness max_flash_brightness; do
         [ -e "$LED_REAL/$f" ] || continue
         chown system:camera "$LED_REAL/$f" 2>/dev/null || true
         chmod 0664 "$LED_REAL/$f" 2>/dev/null || true
@@ -182,7 +185,7 @@ fi
 # 5. Stage Qualcomm vendor firmware paths & bring up built-in remoteprocs, SDX55M MHI, and QCA6390 Wi-Fi
 # Built-in drivers probe at 0.7s-2.0s before /vendor and /vendor/firmware_mnt mount.
 FW_STAGE=/dev/alioth_fw
-mkdir -p "$FW_STAGE/qcom/sdx55m" "$FW_STAGE/ath11k/QCA6390/hw2.0" 2>/dev/null || true
+mkdir -p "$FW_STAGE/qcom/sdx55m" "$FW_STAGE/ath11k/QCA6390/hw2.0" "$FW_STAGE/qcom/vpu-1.0" 2>/dev/null || true
 
 stage_fw_link() {
     dest="$1"
@@ -227,6 +230,11 @@ stage_fw_link "$FW_STAGE/ath11k/QCA6390/hw2.0/board.bin" \
 stage_fw_link "$FW_STAGE/ath11k/QCA6390/hw2.0/regdb.bin" \
     /vendor/firmware_mnt/image/qca6390/regdb.bin || true
 
+stage_fw_link "$FW_STAGE/qcom/vpu-1.0/venus.mbn" \
+    /vendor/firmware_mnt/image/venus.mbn \
+    /vendor/firmware/venus.mbn \
+    /vendor/firmware_mnt/image/qcom/vpu-1.0/venus.mbn || true
+
 if [ -w /sys/module/firmware_class/parameters/path ]; then
     # firmware_class.path accepts a single directory; kernel fw_path[] already searches /vendor/firmware_mnt/image & /vendor/firmware
     echo "$FW_STAGE" > /sys/module/firmware_class/parameters/path 2>>"$LOG" || true
@@ -253,5 +261,42 @@ for sdir in /sys/bus/esoc/devices/esoc* /sys/bus/msm_subsys/devices/subsys*; do
     [ -d "$sdir" ] || continue
     chmod 0444 "$sdir/esoc_name" "$sdir/esoc_link" "$sdir/esoc_link_info" "$sdir/name" "$sdir/state" 2>/dev/null || true
 done
+
+# Keep PCIe root/endpoint devices (QCA6390 + SDX55M) out of runtime suspend
+for pdev in /sys/bus/pci/devices/*; do
+    [ -w "$pdev/power/control" ] && echo on > "$pdev/power/control" 2>/dev/null || true
+done
+
+# Set /dev/esoc-0 permissions for vendor mdm_helper / rild / per_mgr
+if [ -c /dev/esoc-0 ]; then
+    chown system:radio /dev/esoc-0 2>/dev/null || true
+    chmod 0660 /dev/esoc-0 2>/dev/null || true
+    echo "esoc-0 ready: $(ls -lZ /dev/esoc-0 2>/dev/null)" >> "$LOG"
+fi
+
+# Patch /vendor/etc/data/netmgr_config.xml via read-only bind-mount (from K30 Pro 6.18 radio.h):
+# Disable downstream-only rmnet_perf/shs/kfc/rsc/rsb/mhip/GRO/GSO offloads incompatible with mainline rmnet
+NETMGR_ORIG=/vendor/etc/data/netmgr_config.xml
+NETMGR_STAGE=/dev/alioth_netmgr_config.xml
+if [ -r "$NETMGR_ORIG" ] && ! grep -q " $NETMGR_ORIG " /proc/mounts 2>/dev/null; then
+    sed         -e 's/rmnet_perf="[^"]*"/rmnet_perf="0"/g'         -e 's/rmnet_shs="[^"]*"/rmnet_shs="0"/g'         -e 's/kfc_mode="[^"]*"/kfc_mode="0"/g'         -e 's/kfc_qmap="[^"]*"/kfc_qmap="0"/g'         -e 's/rsc="[^"]*"/rsc="0"/g'         -e 's/rsb="[^"]*"/rsb="0"/g'         -e 's/mhip="[^"]*"/mhip="0"/g'         -e 's/dataformat_dl_gro_enabled="[^"]*"/dataformat_dl_gro_enabled="0"/g'         -e 's/dataformat_ul_gso_enabled="[^"]*"/dataformat_ul_gso_enabled="0"/g'         -e 's/qos_via_idl="[^"]*"/qos_via_idl="0"/g'         -e 's/dataformat_agg_dl_pkt="[^"]*"/dataformat_agg_dl_pkt="1"/g'         -e 's/dataformat_agg_dl_size="[^"]*"/dataformat_agg_dl_size="4096"/g'         -e 's/dataformat_dl_data_aggregation_protocol="[^"]*"/dataformat_dl_data_aggregation_protocol="5"/g'         -e 's/dataformat_ul_data_aggregation_protocol="[^"]*"/dataformat_ul_data_aggregation_protocol="5"/g'         "$NETMGR_ORIG" > "$NETMGR_STAGE" 2>/dev/null
+    if [ -s "$NETMGR_STAGE" ]; then
+        chmod 0644 "$NETMGR_STAGE" 2>/dev/null || true
+        chcon --reference="$NETMGR_ORIG" "$NETMGR_STAGE" 2>/dev/null || true
+        if mount -o bind,ro "$NETMGR_STAGE" "$NETMGR_ORIG" 2>>"$LOG"; then
+            echo "Bind-mounted patched netmgr_config.xml (QMAP v5 basic mode)" >> "$LOG"
+        fi
+    fi
+fi
+
+# Expose Qualcomm legacy Sahara pipe symlink alongside wwan0firehose0
+if [ -c /dev/wwan0firehose0 ] && [ ! -e /dev/mhi_0306_02.01.00_pipe_2 ]; then
+    ln -sf /dev/wwan0firehose0 /dev/mhi_0306_02.01.00_pipe_2 2>/dev/null || true
+fi
+
+# Rebind qcom-venus once venus.mbn is staged (initial probe at ~0.7s precedes /vendor/firmware_mnt)
+if [ -r "$FW_STAGE/qcom/vpu-1.0/venus.mbn" ] && [ -d /sys/bus/platform/devices/aa00000.video-codec ] &&    [ ! -d /sys/bus/platform/drivers/qcom-venus/aa00000.video-codec ]; then
+    echo aa00000.video-codec > /sys/bus/platform/drivers/qcom-venus/bind 2>>"$LOG" &&         echo "Rebound qcom-venus (aa00000.video-codec)" >> "$LOG" || true
+fi
 
 echo "=== alioth_ack618 runtime post-fs-data done ===" >> "$LOG"

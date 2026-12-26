@@ -51,7 +51,6 @@
 	qcom,board-id = <0 0>; /* Matches stock K40 vendor_boot base DTB */
 
 	aliases {
-		serial0 = &uart2;
 		i2c2 = &i2c11;
 	};
 
@@ -1356,23 +1355,19 @@
 	status = "okay";
 
 	led-0 {
-		function = LED_FUNCTION_FLASH;
-		color = <LED_COLOR_ID_WHITE>;
+		label = "led:torch_0";
 		led-sources = <1>;
 		led-max-microamp = <300000>;
 		flash-max-microamp = <1000000>;
 		flash-max-timeout-us = <1280000>;
-		linux,default-trigger = "cam-torch0";
 	};
 
 	led-1 {
-		function = LED_FUNCTION_FLASH;
-		color = <LED_COLOR_ID_YELLOW>;
+		label = "led:torch_1";
 		led-sources = <2>;
 		led-max-microamp = <300000>;
 		flash-max-microamp = <1000000>;
 		flash-max-timeout-us = <1280000>;
-		linux,default-trigger = "cam-torch0";
 	};
 };
 
@@ -1691,10 +1686,12 @@
 };
 
 &uart2 {
-	status = "okay";
+	/* Disabled: shares QUP SE2 / GPIO_117 with &spi2 (ir-spi-led) */
+	status = "disabled";
 };
 
 &uart6 {
+	xiaomi,alioth-bt-uart;
 	status = "okay";
 	/delete-node/ bluetooth;
 };
