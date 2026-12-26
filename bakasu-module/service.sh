@@ -104,27 +104,148 @@ fi
 
 # Bring up SDX55M 5G modem Mission Mode (AMSS) in background after ADSP is online
 # Uses stock /vendor/bin/ks directly (kernel wwan_core.c splits >32 KiB writes natively)
+# Stages real UFS EFS partitions (mdm1m9kefs1..3 / modemst1/modemst2/fsg) as read-only
+# RAM copies in /dev/alioth_sdx55_ks so real device EFS partitions are never modified.
 (
     KS_LOG=/data/local/tmp/alioth_modem_ks.log
+    FW_SDX55=/vendor/firmware_mnt/image/sdx55m
+    KS_STAGE=/dev/alioth_sdx55_ks
+    KS_WORK=/dev/alioth_sdx55_work
+
+    if [ "$(getprop init.svc.vendor.qrtr-ns 2>/dev/null)" = "running" ]; then
+        setprop ctl.stop vendor.qrtr-ns 2>/dev/null || true
+    fi
+
+    # Fallback insmod in case /vendor/firmware_mnt was not yet ready during post-fs-data.sh
+    if [ ! -d /sys/bus/pci/drivers/mhi-pci-generic ] && [ -r "$FW_SDX55/sbl1.mbn" ]; then
+        mkdir -p /dev/alioth_fw/qcom/sdx55m 2>/dev/null || true
+        ln -sf "$FW_SDX55/sbl1.mbn" /dev/alioth_fw/qcom/sdx55m/sbl1.mbn 2>/dev/null || true
+        [ -w /sys/module/firmware_class/parameters/path ] && \
+            echo /dev/alioth_fw > /sys/module/firmware_class/parameters/path 2>/dev/null || true
+        SCRIPT_DIR="${0%/*}"
+        for mhi_ko in "$SCRIPT_DIR/mhi_pci_generic.ko" /data/adb/modules/alioth_ack618/mhi_pci_generic.ko; do
+            if [ -r "$mhi_ko" ]; then
+                insmod "$mhi_ko" 2>>"$LOG" && echo "service.sh loaded $mhi_ko" >> "$LOG"
+                break
+            fi
+        done
+    fi
+
     for _m in $(seq 1 60); do
         [ -c /dev/wwan0firehose0 ] && break
         sleep 1
     done
-    if [ -c /dev/wwan0firehose0 ] && [ -x /vendor/bin/ks ] && [ -d /vendor/firmware_mnt/image/sdx55m ]; then
+    if [ -c /dev/wwan0firehose0 ] && [ -x /vendor/bin/ks ] && [ -d "$FW_SDX55" ]; then
+        mkdir -p "$KS_STAGE" "$KS_WORK" 2>/dev/null || true
+        chmod 0755 "$KS_STAGE" "$KS_WORK" 2>/dev/null || true
+
+        for _fw in "$FW_SDX55"/*; do
+            [ -e "$_fw" ] || continue
+            ln -sf "$_fw" "$KS_STAGE/$(basename "$_fw")" 2>/dev/null || true
+        done
+
+        BYNAME=""
+        for _cand in /dev/block/bootdevice/by-name /dev/block/platform/soc/1d84000.ufshc/by-name /dev/block/by-name; do
+            if [ -d "$_cand" ]; then
+                BYNAME="$_cand"
+                break
+            fi
+        done
+
+        stage_efs_copy() {
+            _dest="$1"
+            shift
+            for _src in "$@"; do
+                if [ -b "$_src" ] || [ -r "$_src" ]; then
+                    rm -f "$_dest" 2>/dev/null || true
+                    if dd if="$_src" of="$_dest" bs=1M 2>/dev/null && [ -s "$_dest" ]; then
+                        chmod 0444 "$_dest" 2>/dev/null || true
+                        echo "staged $_dest from $_src ($(wc -c < "$_dest" 2>/dev/null) bytes)" >> "$KS_LOG"
+                        return 0
+                    fi
+                fi
+            done
+            return 1
+        }
+
+        echo "=== SDX55M kickstart start (byname=${BYNAME:-none}) ===" > "$KS_LOG"
+        chmod 0644 "$KS_LOG" 2>/dev/null || true
+        if [ -n "$BYNAME" ]; then
+            stage_efs_copy "$KS_STAGE/efs1.bin" "$BYNAME/mdm1m9kefs1" "$BYNAME/modemst1" /mnt/vendor/mdm1m9kefs1 || true
+            stage_efs_copy "$KS_STAGE/efs2.bin" "$BYNAME/mdm1m9kefs2" "$BYNAME/modemst2" /mnt/vendor/mdm1m9kefs2 || true
+            stage_efs_copy "$KS_STAGE/efs3.bin" "$BYNAME/mdm1m9kefs3" "$BYNAME/fsg" /mnt/vendor/mdm1m9kefs3 || true
+            stage_efs_copy "$KS_STAGE/efsc.bin" "$BYNAME/mdm1m9kefsc" "$BYNAME/fsc" /mnt/vendor/mdm1m9kefsc || true
+        else
+            stage_efs_copy "$KS_STAGE/efs1.bin" /mnt/vendor/mdm1m9kefs1 || true
+            stage_efs_copy "$KS_STAGE/efs2.bin" /mnt/vendor/mdm1m9kefs2 || true
+            stage_efs_copy "$KS_STAGE/efs3.bin" /mnt/vendor/mdm1m9kefs3 || true
+            stage_efs_copy "$KS_STAGE/efsc.bin" /mnt/vendor/mdm1m9kefsc || true
+        fi
+
         [ -e /dev/mhi_0306_02.01.00_pipe_2 ] || ln -sf /dev/wwan0firehose0 /dev/mhi_0306_02.01.00_pipe_2 2>/dev/null || true
-        echo "=== SDX55M kickstart start ===" > "$KS_LOG"
-        timeout -s KILL 45 /vendor/bin/ks             -p /dev/wwan0firehose0             -w /data/local/tmp/             -b /vendor/firmware_mnt/image/sdx55m/             -s 21:sbl1.mbn -s 23:aop.mbn -s 25:tz.mbn -s 33:hyp.mbn             -s 34:mdmddr.mbn -s 36:multi_image_qti.mbn -s 37:multi_image.mbn             -s 38:xbl_cfg.elf -s 40:apdp.mbn -s 41:devcfg.mbn -s 42:sec.elf             -s 6:apps.mbn -s 8:qdsp6sw.mbn -s 29:acdb.mbn             -s 16:efs1.bin -s 17:efs2.bin -s 20:efs3.bin >> "$KS_LOG" 2>&1
+        set --
+        for _pair in \
+            21:sbl1.mbn 23:aop.mbn 25:tz.mbn 33:hyp.mbn \
+            34:mdmddr.mbn 36:multi_image_qti.mbn 37:multi_image.mbn \
+            38:xbl_cfg.elf 40:apdp.mbn 41:devcfg.mbn 42:sec.elf \
+            6:apps.mbn 8:qdsp6sw.mbn 29:acdb.mbn \
+            16:efs1.bin 17:efs2.bin 20:efs3.bin; do
+            _file="${_pair#*:}"
+            if [ -r "$KS_STAGE/$_file" ]; then
+                set -- "$@" -s "$_pair"
+            else
+                echo "WARN: skipping missing Sahara image $_pair" >> "$KS_LOG"
+            fi
+        done
+
+        timeout -s KILL 45 /vendor/bin/ks \
+            -p /dev/wwan0firehose0 \
+            -w "$KS_WORK/" \
+            -b "$KS_STAGE/" \
+            "$@" >> "$KS_LOG" 2>&1
         KS_RC=$?
         echo "ks_rc=$KS_RC" >> "$KS_LOG"
         if [ "$KS_RC" -eq 0 ]; then
-            for _e in $(seq 1 10); do
-                [ -c /dev/wwan0fastboot0 ] && break
+            for _e in $(seq 1 20); do
+                _st=$(cat /sys/bus/msm_subsys/devices/subsys0/state 2>/dev/null || echo "")
+                if [ "$_st" = "ONLINE" ] && [ -c /dev/wwan0fastboot0 ]; then
+                    break
+                fi
                 sleep 1
+            done
+            for _wdev in /dev/wwan0fastboot0 /dev/wwan0qcdm0 /dev/wwan0qmi0 /dev/wwan0at0; do
+                [ -c "$_wdev" ] || continue
+                chown radio:radio "$_wdev" 2>/dev/null || true
+                chmod 0660 "$_wdev" 2>/dev/null || true
             done
             [ -c /dev/wwan0fastboot0 ] && ln -sf /dev/wwan0fastboot0 /dev/mhi_0306_02.01.00_pipe_10 2>/dev/null || true
             [ -c /dev/wwan0qcdm0 ] && ln -sf /dev/wwan0qcdm0 /dev/mhi_0306_02.01.00_pipe_4 2>/dev/null || true
+            [ -c /dev/wwan0qmi0 ] && ln -sf /dev/wwan0qmi0 /dev/mhi_0306_02.01.00_pipe_14 2>/dev/null || true
+            [ -c /dev/wwan0at0 ] && ln -sf /dev/wwan0at0 /dev/mhi_0306_02.01.00_pipe_32 2>/dev/null || true
+
+            for sdir in /sys/bus/esoc/devices/esoc* /sys/bus/msm_subsys/devices/subsys*; do
+                [ -d "$sdir" ] || continue
+                chmod 0444 "$sdir/esoc_name" "$sdir/esoc_link" "$sdir/esoc_link_info" "$sdir/name" "$sdir/state" 2>/dev/null || true
+            done
+            if [ -c /dev/esoc-0 ]; then
+                chown system:radio /dev/esoc-0 2>/dev/null || true
+                chmod 0660 /dev/esoc-0 2>/dev/null || true
+            fi
+
+            # Restart vendor radio/QMI daemons so libmdmdetect + qcrild re-probe ONLINE SDX55M over QRTR_MHI
+            for _svc in vendor.pd_mapper vendor.per_mgr vendor.netmgrd vendor.dataqti \
+                        vendor.qcrild vendor.qcrild2 vendor.ril-daemon \
+                        vendor.imsqmidaemon vendor.imsdatadaemon; do
+                if [ -n "$(getprop "init.svc.$_svc" 2>/dev/null)" ]; then
+                    setprop ctl.restart "$_svc" 2>/dev/null || true
+                    echo "restarted $_svc" >> "$KS_LOG"
+                fi
+            done
+            echo "subsys0_state=$(cat /sys/bus/msm_subsys/devices/subsys0/state 2>/dev/null || echo unknown)" >> "$KS_LOG"
         fi
-        echo "SDX55M ks finished (rc=$KS_RC)" >> "$LOG"
+        echo "SDX55M ks finished (rc=$KS_RC, subsys0=$(cat /sys/bus/msm_subsys/devices/subsys0/state 2>/dev/null || echo unknown))" >> "$LOG"
+    else
+        echo "SDX55M ks skipped (firehose=$( [ -c /dev/wwan0firehose0 ] && echo 1 || echo 0 ) ks=$( [ -x /vendor/bin/ks ] && echo 1 || echo 0 ) fw=$( [ -d "$FW_SDX55" ] && echo 1 || echo 0 ))" >> "$LOG"
     fi
 ) &
 

@@ -1808,19 +1808,19 @@
 	qcom,ice = <&ice>;
 };
 
-&intc {
-	msi-controller;
-	mbi-alias = <0x0 0x17a10000>;
-	mbi-ranges = <864 32>;
-};
-
+/*
+ * External SDX55M 5G Modem on PCIe2 (pcie@1c10000, PCI ID 17cb:0306).
+ * Omit msi-parent = <&intc> so dw_pcie_host_init() keeps pp->has_msi_ctrl=true
+ * and uses sm8250.dtsi's native DW-PCIe iMSI-RX (msi0..msi7) at pp->msi_data =
+ * 0x20000000 (< 1 GiB for SDX55M SBL outbound ATU + psyche_mission_ready()).
+ */
 &pcie2 {
 	status = "okay";
-	msi-parent = <&intc>;
 	max-link-speed = <2>;
-	wake-gpios = <&tlmm 87 GPIO_ACTIVE_HIGH>;
+	wake-gpios = <&tlmm 87 GPIO_ACTIVE_LOW>;
+	wakeup-source;
 	pinctrl-names = "default";
-	pinctrl-0 = <&pcie2_default_state>;
+	pinctrl-0 = <&pcie2_default_state &mdm2ap_default &ap2mdm_default>;
 };
 
 &pcie2_phy {
@@ -1830,6 +1830,20 @@
 };
 
 &tlmm {
+	mdm2ap_default: mdm2ap-default-state {
+		pins = "gpio1", "gpio3";
+		function = "gpio";
+		drive-strength = <8>;
+		bias-disable;
+	};
+
+	ap2mdm_default: ap2mdm-default-state {
+		pins = "gpio56", "gpio57";
+		function = "gpio";
+		drive-strength = <16>;
+		bias-disable;
+	};
+
 	sw_ctrl_hog: sw-ctrl-hog {
 		gpio-hog;
 		gpios = <124 GPIO_ACTIVE_HIGH>;

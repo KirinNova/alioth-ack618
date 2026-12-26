@@ -353,6 +353,19 @@ def main():
     if args.mhi_ko and not args.standalone_payload:
         raise SystemExit("--mhi-ko is only embedded with --standalone-payload")
 
+    if args.standalone_payload and not args.mhi_ko:
+        for base_path in (args.kgsl_ko, args.kernel):
+            if not base_path:
+                continue
+            cand = Path(base_path).resolve().parent / "mhi_pci_generic.ko"
+            if cand.is_file():
+                args.mhi_ko = str(cand)
+                print(f"[INFO] Auto-detected mhi_pci_generic.ko alongside {base_path}: {cand}")
+                break
+        if not args.mhi_ko:
+            print("WARN: --mhi-ko not provided and mhi_pci_generic.ko not found next to --kernel/--kgsl-ko; "
+                  "SDX55M 5G modem will not probe without it", file=sys.stderr)
+
     base = read_boot_v3(args.base_boot)
     kernel = Path(args.kernel).read_bytes()
     if gzip_magic(kernel):

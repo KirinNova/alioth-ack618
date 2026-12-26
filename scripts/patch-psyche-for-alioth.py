@@ -18,6 +18,8 @@ ALIOTH_COMPAT_FILES = [
     "drivers/bus/mhi/host/main.c",
     "drivers/bus/mhi/host/pci_generic.c",
     "drivers/pci/controller/dwc/pcie-designware-host.c",
+    "drivers/pci/controller/dwc/pcie-qcom.c",
+    "drivers/pinctrl/qcom/pinctrl-msm.c",
     "drivers/net/mhi_net.c",
     "drivers/net/wwan/mhi_wwan_ctrl.c",
     # Clocks (fixes disp_cc_mdss_pclk0_clk_src 1.10 Gbps frac table & dispcc boot handoff)
