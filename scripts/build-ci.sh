@@ -171,7 +171,8 @@ if [ -d "$SRC/KernelSU/.git" ]; then
 fi
 bakasu_setup="$(mktemp)"
 trap 'rm -f "$bakasu_setup"' EXIT
-curl -LSsf "https://raw.githubusercontent.com/Baka-SU/BakaSU/$BAKASU_REF/kernel/setup.sh" -o "$bakasu_setup"
+curl -LSsf --retry 8 --retry-delay 5 --retry-all-errors --connect-timeout 20 \
+  "https://raw.githubusercontent.com/Baka-SU/BakaSU/$BAKASU_REF/kernel/setup.sh" -o "$bakasu_setup"
 ( cd "$SRC" && bash "$bakasu_setup" "$BAKASU_REF" )
 got_bakasu="$(git -C "$SRC/KernelSU" rev-parse HEAD 2>/dev/null || true)"
 if [ "$got_bakasu" != "$BAKASU_REF" ]; then
