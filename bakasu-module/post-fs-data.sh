@@ -161,8 +161,13 @@ for led in /sys/class/leds/*flash* /sys/class/leds/*torch*; do
     echo "flash led ready: $LED_REAL" >> "$LOG"
 done
 
-# 4b. Bluetooth UART compatibility symlink (mainline 998000.serial registers /dev/ttyHS1; stock QTI BT HAL opens /dev/ttyHS0)
-if [ -c /dev/ttyHS1 ]; then
+# 4b. Bluetooth UART permissions & SELinux label (hsuart0 = &uart6 registers /dev/ttyHS0 directly)
+if [ -c /dev/ttyHS0 ]; then
+    chown bluetooth:bluetooth /dev/ttyHS0 2>/dev/null || true
+    chmod 0660 /dev/ttyHS0 2>/dev/null || true
+    chcon u:object_r:hci_attach_dev:s0 /dev/ttyHS0 2>/dev/null || true
+    echo "bt uart /dev/ttyHS0 ready: $(ls -lZ /dev/ttyHS0 2>/dev/null)" >> "$LOG"
+elif [ -c /dev/ttyHS1 ]; then
     chown bluetooth:bluetooth /dev/ttyHS1 2>/dev/null || true
     chmod 0660 /dev/ttyHS1 2>/dev/null || true
     chcon u:object_r:hci_attach_dev:s0 /dev/ttyHS1 2>/dev/null || true
@@ -282,7 +287,7 @@ if [ -r "$NETMGR_ORIG" ] && ! grep -q " $NETMGR_ORIG " /proc/mounts 2>/dev/null;
     sed         -e 's/rmnet_perf="[^"]*"/rmnet_perf="0"/g'         -e 's/rmnet_shs="[^"]*"/rmnet_shs="0"/g'         -e 's/kfc_mode="[^"]*"/kfc_mode="0"/g'         -e 's/kfc_qmap="[^"]*"/kfc_qmap="0"/g'         -e 's/rsc="[^"]*"/rsc="0"/g'         -e 's/rsb="[^"]*"/rsb="0"/g'         -e 's/mhip="[^"]*"/mhip="0"/g'         -e 's/dataformat_dl_gro_enabled="[^"]*"/dataformat_dl_gro_enabled="0"/g'         -e 's/dataformat_ul_gso_enabled="[^"]*"/dataformat_ul_gso_enabled="0"/g'         -e 's/qos_via_idl="[^"]*"/qos_via_idl="0"/g'         -e 's/dataformat_agg_dl_pkt="[^"]*"/dataformat_agg_dl_pkt="1"/g'         -e 's/dataformat_agg_dl_size="[^"]*"/dataformat_agg_dl_size="4096"/g'         -e 's/dataformat_dl_data_aggregation_protocol="[^"]*"/dataformat_dl_data_aggregation_protocol="5"/g'         -e 's/dataformat_ul_data_aggregation_protocol="[^"]*"/dataformat_ul_data_aggregation_protocol="5"/g'         "$NETMGR_ORIG" > "$NETMGR_STAGE" 2>/dev/null
     if [ -s "$NETMGR_STAGE" ]; then
         chmod 0644 "$NETMGR_STAGE" 2>/dev/null || true
-        chcon --reference="$NETMGR_ORIG" "$NETMGR_STAGE" 2>/dev/null || true
+        chcon u:object_r:vendor_configs_file:s0 "$NETMGR_STAGE" 2>/dev/null || chcon u:object_r:vendor_file:s0 "$NETMGR_STAGE" 2>/dev/null || true
         if mount -o bind,ro "$NETMGR_STAGE" "$NETMGR_ORIG" 2>>"$LOG"; then
             echo "Bind-mounted patched netmgr_config.xml (QMAP v5 basic mode)" >> "$LOG"
         fi

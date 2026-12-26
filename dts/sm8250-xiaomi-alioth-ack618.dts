@@ -51,6 +51,7 @@
 	qcom,board-id = <0 0>; /* Matches stock K40 vendor_boot base DTB */
 
 	aliases {
+		hsuart0 = &uart6;
 		i2c2 = &i2c11;
 	};
 

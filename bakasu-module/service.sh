@@ -47,7 +47,7 @@ done
         sleep 1
         echo 0000:01:00.0 > /sys/bus/pci/drivers/ath11k_pci/bind 2>>"$LOG" || true
         echo "post-boot ath11k_pci bind triggered" >> "$LOG"
-        for _w in 1 2 3 4 5; do
+        for _w in $(seq 1 15); do
             [ -d /sys/class/net/wlan0 ] && break
             sleep 1
         done
@@ -106,7 +106,7 @@ fi
 # Uses stock /vendor/bin/ks directly (kernel wwan_core.c splits >32 KiB writes natively)
 (
     KS_LOG=/data/local/tmp/alioth_modem_ks.log
-    for _m in $(seq 1 20); do
+    for _m in $(seq 1 60); do
         [ -c /dev/wwan0firehose0 ] && break
         sleep 1
     done
