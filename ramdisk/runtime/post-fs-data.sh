@@ -240,6 +240,10 @@ stage_fw_link "$FW_STAGE/qcom/vpu-1.0/venus.mbn" \
     /vendor/firmware/venus.mbn \
     /vendor/firmware_mnt/image/qcom/vpu-1.0/venus.mbn || true
 
+stage_fw_link "$FW_STAGE/aw8697_haptic.bin" \
+    /vendor/firmware/aw8697_haptic.bin \
+    /vendor/firmware_mnt/image/aw8697_haptic.bin || true
+
 if [ -w /sys/module/firmware_class/parameters/path ]; then
     # firmware_class.path accepts a single directory; kernel fw_path[] already searches /vendor/firmware_mnt/image & /vendor/firmware
     echo "$FW_STAGE" > /sys/module/firmware_class/parameters/path 2>>"$LOG" || true

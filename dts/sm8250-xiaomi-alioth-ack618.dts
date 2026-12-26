@@ -1035,6 +1035,8 @@
 };
 
 &i2c1 {
+	/delete-property/ dmas;
+	/delete-property/ dma-names;
 	status = "okay";
 	clock-frequency = <400000>;
 
@@ -1048,6 +1050,8 @@
 };
 
 &i2c3 {
+	/delete-property/ dmas;
+	/delete-property/ dma-names;
 	clock-frequency = <1000000>;
 	status = "okay";
 
@@ -1091,6 +1095,8 @@
 };
 
 &i2c15 {
+	/delete-property/ dmas;
+	/delete-property/ dma-names;
 	clock-frequency = <100000>;
 	status = "okay";
 
@@ -1112,6 +1118,8 @@
 };
 
 &i2c16 {
+	/delete-property/ dmas;
+	/delete-property/ dma-names;
 	status = "okay";
 
 	pm8008: pmic@8 {
@@ -1835,6 +1843,7 @@
 		function = "gpio";
 		drive-strength = <8>;
 		bias-disable;
+		input-enable;
 	};
 
 	ap2mdm_default: ap2mdm-default-state {
@@ -1854,6 +1863,8 @@
 
 /* Awinic AW8697 LRA Haptic Motor on i2c11 (aliased as i2c2 -> 2-005a) */
 &i2c11 {
+	/delete-property/ dmas;
+	/delete-property/ dma-names;
 	status = "okay";
 	clock-frequency = <400000>;
 

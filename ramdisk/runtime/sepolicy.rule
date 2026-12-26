@@ -127,7 +127,9 @@ allow rild device lnk_file { read getattr }
 allow rild sysfs dir { search getattr open read }
 allow rild sysfs file { open read getattr }
 allow rild sysfs lnk_file { read getattr }
+allow vendor_netmgrd device chr_file { open read write ioctl getattr }
 allow vendor_netmgrd device lnk_file { read getattr }
+allow vendor_qti device chr_file { open read write ioctl getattr }
 allow vendor_qti device lnk_file { read getattr }
 
 # 12. NFC HAL access to /dev/nq-nci
