@@ -1355,6 +1355,14 @@ def patch_mhi_pci_alioth_sdx55(src: Path) -> None:
         sys.exit(f"ERROR: header include anchor not found in {pg_c}")
     pg = pg.replace(inc_anchor, inc_add, 1)
 
+    # The status callback and state_show both touch this flag; declare it before
+    # either function (the original state_show sits below mhi_pci_status_cb).
+    status_anchor = "static void mhi_pci_status_cb(struct mhi_controller *mhi_cntrl,\n"
+    if status_anchor not in pg:
+        sys.exit(f"ERROR: mhi_pci_status_cb anchor not found in {pg_c}")
+    pg = pg.replace(status_anchor,
+                    "static bool alioth_sdx_online;\n\n" + status_anchor, 1)
+
     # 1. Dynamic subsys0/state + /dev/esoc-0 chardev helpers right before state_show
     state_anchor = (
         "static ssize_t state_show(struct device *dev, struct device_attribute *attr, char *buf)\n"
@@ -1369,7 +1377,6 @@ def patch_mhi_pci_alioth_sdx55(src: Path) -> None:
         "static struct gpio_desc *alioth_mdm_inputs[2];\n"
         "static struct class *alioth_esoc_port_class;\n"
         "static int alioth_esoc_port_major;\n"
-        "static bool alioth_sdx_online;\n"
         "\n"
         "static long alioth_esoc_ioctl(struct file *file, unsigned int cmd, unsigned long arg)\n"
         "{\n"
