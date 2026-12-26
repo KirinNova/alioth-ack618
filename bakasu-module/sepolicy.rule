@@ -115,13 +115,20 @@ allow hal_light_default vendor_sysfs_graphics dir { search getattr open read }
 allow hal_light_default vendor_sysfs_graphics file { open read write getattr }
 allow system_server vendor_sysfs_graphics file { open read write getattr }
 
-# 11. SDX55M /dev/esoc-0 chardev & rild sysfs access
+# 11. SDX55M /dev/esoc-0 chardev, legacy MHI pipe symlinks & rild sysfs access
 allow vendor_mdm_helper device chr_file { open read write ioctl getattr }
+allow vendor_mdm_helper device lnk_file { read getattr }
 allow vendor_per_mgr device chr_file { open read write ioctl getattr }
+allow vendor_per_mgr device lnk_file { read getattr }
 allow vendor_rmt_storage device chr_file { open read write ioctl getattr }
+allow vendor_rmt_storage device lnk_file { read getattr }
 allow rild device chr_file { open read write ioctl getattr }
+allow rild device lnk_file { read getattr }
 allow rild sysfs dir { search getattr open read }
 allow rild sysfs file { open read getattr }
+allow rild sysfs lnk_file { read getattr }
+allow vendor_netmgrd device lnk_file { read getattr }
+allow vendor_qti device lnk_file { read getattr }
 
 # 12. NFC HAL access to /dev/nq-nci
 allow hal_nfc_default device chr_file { open read write ioctl getattr }

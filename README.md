@@ -26,6 +26,7 @@
      --base-boot boot_stock.img \
      --kernel dist/Image-full \
      --kgsl-ko dist/msm_kgsl.ko \
+     --mhi-ko dist/mhi_pci_generic.ko \
      --standalone-payload ramdisk/runtime \
      -o boot-alioth-ack618.img
    ```

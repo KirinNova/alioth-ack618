@@ -246,7 +246,12 @@ if [ -w /sys/module/firmware_class/parameters/path ]; then
     echo "firmware_class.path=$(cat /sys/module/firmware_class/parameters/path 2>/dev/null)" >> "$LOG"
 fi
 
-# 5b. Load embedded mhi_pci_generic.ko AFTER sbl1.mbn is staged so SDX55M probes once cleanly
+# 5b. Stop legacy userspace qrtr-ns (Linux 6.18 CONFIG_QRTR=y runs in-kernel qrtr_ns)
+# and load embedded mhi_pci_generic.ko AFTER sbl1.mbn is staged so SDX55M probes once cleanly
+if [ "$(getprop init.svc.vendor.qrtr-ns 2>/dev/null)" = "running" ]; then
+    setprop ctl.stop vendor.qrtr-ns 2>/dev/null || true
+    echo "Stopped legacy vendor.qrtr-ns (in-kernel qrtr_ns active)" >> "$LOG"
+fi
 if [ ! -d /sys/bus/pci/drivers/mhi-pci-generic ] && [ -r "$FW_STAGE/qcom/sdx55m/sbl1.mbn" ]; then
     SCRIPT_DIR="${0%/*}"
     for mhi_ko in "$SCRIPT_DIR/mhi_pci_generic.ko" /data/adb/modules/alioth_ack618/mhi_pci_generic.ko; do
