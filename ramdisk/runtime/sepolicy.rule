@@ -75,3 +75,32 @@ allow hal_camera_default sysfs_leds dir { search getattr open read }
 allow hal_camera_default sysfs_leds file { open read write getattr }
 allow cameraserver sysfs_leds file { open read write getattr }
 allow system_server sysfs_leds file { open read write getattr }
+
+# 8. Kernel direct firmware loading under SELinux Enforcing
+# (/vendor/firmware_mnt vfat uid=1000 fmask=0337, /vendor/firmware, /vendor/bt_firmware, /dev/alioth_fw)
+allow kernel kernel capability { dac_read_search dac_override }
+allow kernel firmware_file system { firmware_load }
+allow kernel firmware_file dir { search getattr open read }
+allow kernel firmware_file file { open read getattr map }
+allow kernel firmware_file lnk_file { read getattr }
+allow kernel vendor_firmware_file system { firmware_load }
+allow kernel vendor_firmware_file dir { search getattr open read }
+allow kernel vendor_firmware_file file { open read getattr map }
+allow kernel vendor_firmware_file lnk_file { read getattr }
+allow kernel bt_firmware_file system { firmware_load }
+allow kernel bt_firmware_file dir { search getattr open read }
+allow kernel bt_firmware_file file { open read getattr map }
+allow kernel bt_firmware_file lnk_file { read getattr }
+allow kernel device system { firmware_load }
+allow kernel device dir { search getattr open read }
+allow kernel device file { open read getattr map }
+allow kernel device lnk_file { read getattr }
+allow kernel tmpfs system { firmware_load }
+allow kernel tmpfs dir { search getattr open read }
+allow kernel tmpfs file { open read getattr map }
+allow kernel tmpfs lnk_file { read getattr }
+
+# 9. Bluetooth HAL access to /dev/ttyHS0 -> /dev/ttyHS1 UART symlink
+allow hal_bluetooth_default device lnk_file { read getattr }
+allow hal_bluetooth_default hci_attach_dev chr_file { open read write ioctl getattr }
+allow hal_bluetooth_default serial_device chr_file { open read write ioctl getattr }

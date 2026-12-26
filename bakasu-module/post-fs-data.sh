@@ -158,6 +158,27 @@ for led in /sys/class/leds/*flash* /sys/class/leds/*torch*; do
     echo "flash led ready: $LED_REAL" >> "$LOG"
 done
 
+# 4b. Bluetooth UART compatibility symlink (mainline 998000.serial registers /dev/ttyHS1; stock QTI BT HAL opens /dev/ttyHS0)
+if [ -c /dev/ttyHS1 ]; then
+    chown bluetooth:bluetooth /dev/ttyHS1 2>/dev/null || true
+    chmod 0660 /dev/ttyHS1 2>/dev/null || true
+    chcon u:object_r:hci_attach_dev:s0 /dev/ttyHS1 2>/dev/null || true
+    if [ ! -e /dev/ttyHS0 ]; then
+        ln -sf /dev/ttyHS1 /dev/ttyHS0 2>/dev/null || true
+        chcon -h u:object_r:hci_attach_dev:s0 /dev/ttyHS0 2>/dev/null || true
+        echo "Linked /dev/ttyHS1 -> /dev/ttyHS0" >> "$LOG"
+    fi
+fi
+
+# 4c. Create /dev/wlan control node expected by stock android.hardware.wifi@1.0-service
+# (mainline ath11k_pci does not create qca_cld3's /dev/wlan; cloning /dev/null satisfies access/write checks)
+if [ ! -e /dev/wlan ]; then
+    mknod /dev/wlan c 1 3 2>/dev/null || true
+    chmod 0666 /dev/wlan 2>/dev/null || true
+    restorecon /dev/wlan 2>/dev/null || chcon u:object_r:vendor_wlan_device:s0 /dev/wlan 2>/dev/null || true
+    echo "wlan ctrl node ready: $(ls -lZ /dev/wlan 2>/dev/null)" >> "$LOG"
+fi
+
 # 5. Stage Qualcomm vendor firmware paths & bring up built-in remoteprocs, SDX55M MHI, and QCA6390 Wi-Fi
 # Built-in drivers probe at 0.7s-2.0s before /vendor and /vendor/firmware_mnt mount.
 FW_STAGE=/dev/alioth_fw
@@ -176,33 +197,55 @@ stage_fw_link() {
 }
 
 stage_fw_link "$FW_STAGE/qcom/sdx55m/sbl1.mbn" \
+    /vendor/firmware_mnt/image/sdx55m/sbl1.mbn \
     /vendor/firmware/qcom/sdx55m/sbl1.mbn \
     /vendor/firmware_mnt/image/qcom/sdx55m/sbl1.mbn \
-    /vendor/firmware_mnt/image/sbl1.mbn \
-    /vendor/firmware_mnt/image/mdm_sbl1.mbn || true
+    /vendor/firmware_mnt/image/sbl1.mbn || true
 
 stage_fw_link "$FW_STAGE/ath11k/QCA6390/hw2.0/amss.bin" \
+    /vendor/firmware_mnt/image/qca6390/amss20.bin \
     /vendor/firmware/ath11k/QCA6390/hw2.0/amss.bin \
     /vendor/firmware/wlan/qca_cld/qca6390/amss.bin \
     /vendor/firmware_mnt/image/amss20.bin \
     /vendor/firmware_mnt/image/amss.bin || true
 
 stage_fw_link "$FW_STAGE/ath11k/QCA6390/hw2.0/m3.bin" \
+    /vendor/firmware_mnt/image/qca6390/m3.bin \
     /vendor/firmware/ath11k/QCA6390/hw2.0/m3.bin \
     /vendor/firmware/wlan/qca_cld/qca6390/m3.bin \
     /vendor/firmware_mnt/image/m3.bin || true
 
-stage_fw_link "$FW_STAGE/ath11k/QCA6390/hw2.0/board-2.bin" \
-    /vendor/firmware/ath11k/QCA6390/hw2.0/board-2.bin \
-    /vendor/firmware/wlan/qca_cld/qca6390/board-2.bin \
-    /vendor/firmware_mnt/image/board-2.bin \
-    /vendor/firmware/wlan/qca_cld/qca6390/bdwlan.bin \
-    /vendor/firmware_mnt/image/bdwlan.bin || true
+# Link raw single-board BDF ELF (bd_k11a.elf for Redmi K40 CN M2012K11AC) as board.bin,
+# NOT board-2.bin (ath11k expects QCA-ATH11K-BOARD multi-board magic in board-2.bin and
+# falls back to raw board.bin when board-2.bin is absent).
+stage_fw_link "$FW_STAGE/ath11k/QCA6390/hw2.0/board.bin" \
+    /vendor/firmware_mnt/image/qca6390/bd_k11a.elf \
+    /vendor/firmware_mnt/image/qca6390/bdwlan.elf \
+    /vendor/firmware/wlan/qca_cld/qca6390/bd_k11a.elf \
+    /vendor/firmware/wlan/qca_cld/qca6390/bdwlan.elf || true
+
+stage_fw_link "$FW_STAGE/ath11k/QCA6390/hw2.0/regdb.bin" \
+    /vendor/firmware_mnt/image/qca6390/regdb.bin || true
 
 if [ -w /sys/module/firmware_class/parameters/path ]; then
     # firmware_class.path accepts a single directory; kernel fw_path[] already searches /vendor/firmware_mnt/image & /vendor/firmware
     echo "$FW_STAGE" > /sys/module/firmware_class/parameters/path 2>>"$LOG" || true
     echo "firmware_class.path=$(cat /sys/module/firmware_class/parameters/path 2>/dev/null)" >> "$LOG"
+fi
+
+# 5b. Load embedded mhi_pci_generic.ko AFTER sbl1.mbn is staged so SDX55M probes once cleanly
+if [ ! -d /sys/bus/pci/drivers/mhi-pci-generic ] && [ -r "$FW_STAGE/qcom/sdx55m/sbl1.mbn" ]; then
+    SCRIPT_DIR="${0%/*}"
+    for mhi_ko in "$SCRIPT_DIR/mhi_pci_generic.ko" /data/adb/modules/alioth_ack618/mhi_pci_generic.ko; do
+        if [ -r "$mhi_ko" ]; then
+            if insmod "$mhi_ko" 2>>"$LOG"; then
+                echo "Loaded embedded $mhi_ko for SDX55M 5G modem" >> "$LOG"
+            else
+                echo "WARN: insmod $mhi_ko failed (rc=$?)" >> "$LOG"
+            fi
+            break
+        fi
+    done
 fi
 
 # Ensure esoc/subsys sysfs nodes are world-readable for modem/wifi/GNSS daemons

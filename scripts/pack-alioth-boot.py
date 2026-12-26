@@ -113,7 +113,7 @@ def parse_newc_cpio(raw):
     return entries
 
 
-def inject_standalone_payload(ramdisk, payload_dir, init_wrap_path, kgsl_ko_path=None):
+def inject_standalone_payload(ramdisk, payload_dir, init_wrap_path, kgsl_ko_path=None, mhi_ko_path=None):
     """Rename stock /init -> /init.stock, install static alioth-init-wrap as /init,
     optionally embed /msm_kgsl.ko at ramdisk root, and pack payload_dir into /alioth_payload/."""
     payload_root = Path(payload_dir)
@@ -149,6 +149,15 @@ def inject_standalone_payload(ramdisk, payload_dir, init_wrap_path, kgsl_ko_path
         kgsl_bytes = kp.read_bytes()
         if kgsl_bytes[:4] != b"\x7fELF":
             raise SystemExit(f"{kgsl_ko_path}: not a valid ELF kernel module")
+
+    mhi_bytes = None
+    if mhi_ko_path:
+        mp = Path(mhi_ko_path)
+        if not mp.is_file():
+            raise SystemExit(f"mhi_pci_generic module not found: {mhi_ko_path}")
+        mhi_bytes = mp.read_bytes()
+        if mhi_bytes[:4] != b"\x7fELF":
+            raise SystemExit(f"{mhi_ko_path}: not a valid ELF kernel module")
 
     was_gzip = gzip_magic(ramdisk)
     raw_cpio = gzip.decompress(ramdisk) if was_gzip else ramdisk
@@ -212,12 +221,23 @@ def inject_standalone_payload(ramdisk, payload_dir, init_wrap_path, kgsl_ko_path
             mode = stat.S_IFREG | (src.stat().st_mode & 0o777)
             if fname.endswith(".sh"):
                 mode = stat.S_IFREG | 0o755
+            if mhi_bytes is not None and rel == "mhi_pci_generic.ko":
+                continue
             cleaned.append({
                 "name": arc, "data": src.read_bytes(), "mode": mode,
                 "uid": 0, "gid": 0, "nlink": 1, "mtime": 0,
                 "devmaj": 0, "devmin": 0, "rdevmaj": 0, "rdevmin": 0,
             })
             added_files += 1
+
+    if mhi_bytes is not None:
+        cleaned.append({
+            "name": "alioth_payload/mhi_pci_generic.ko", "data": mhi_bytes,
+            "mode": stat.S_IFREG | 0o644,
+            "uid": 0, "gid": 0, "nlink": 1, "mtime": 0,
+            "devmaj": 0, "devmin": 0, "rdevmaj": 0, "rdevmin": 0,
+        })
+        added_files += 1
 
     buf = bytearray()
     for ino, e in enumerate(cleaned, 1):
@@ -316,6 +336,8 @@ def main():
                     help="directory (e.g. ramdisk/runtime) to embed directly into boot.img ramdisk (zero-module mode)")
     ap.add_argument("--kgsl-ko", default=None,
                     help="path to msm_kgsl.ko to embed at ramdisk root /msm_kgsl.ko for PID 1 loading")
+    ap.add_argument("--mhi-ko", default=None,
+                    help="path to mhi_pci_generic.ko to embed into /alioth_payload/ for post-fs-data SDX55M loading")
     ap.add_argument("--init-wrap", default=str(repo_root / "ramdisk/alioth-init-wrap"),
                     help="static ARM64 alioth-init-wrap binary for --standalone-payload")
     ap.add_argument("--boot-cmdline", default=DEFAULT_BOOT_CMDLINE,
@@ -327,6 +349,8 @@ def main():
 
     if args.kgsl_ko and not args.standalone_payload:
         raise SystemExit("--kgsl-ko is only embedded with --standalone-payload")
+    if args.mhi_ko and not args.standalone_payload:
+        raise SystemExit("--mhi-ko is only embedded with --standalone-payload")
 
     base = read_boot_v3(args.base_boot)
     kernel = Path(args.kernel).read_bytes()
@@ -338,7 +362,7 @@ def main():
     ramdisk = base["ramdisk"]
     if args.standalone_payload:
         ramdisk = inject_standalone_payload(
-            ramdisk, args.standalone_payload, args.init_wrap, args.kgsl_ko
+            ramdisk, args.standalone_payload, args.init_wrap, args.kgsl_ko, args.mhi_ko
         )
     write_boot_v3(base, kernel, ramdisk, args.out_boot, args.boot_cmdline)
 

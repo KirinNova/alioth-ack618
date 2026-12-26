@@ -38,28 +38,30 @@ done
 [ -w /dev/cpuctl/foreground/cpu.uclamp.latency_sensitive ] && echo 1 > /dev/cpuctl/foreground/cpu.uclamp.latency_sensitive 2>/dev/null || true
 [ -w /dev/cpuctl/background/cpu.uclamp.max ] && echo 50 > /dev/cpuctl/background/cpu.uclamp.max 2>/dev/null || true
 
-# Re-check offline remoteprocs, SDX55M MHI, and QCA6390 Wi-Fi asynchronously after boot_completed
+# Bring up QCA6390 Wi-Fi (ath11k_pci) + factory MAC + wlan.driver.status after boot_completed
+# (SDX55M loads via embedded mhi_pci_generic.ko in post-fs-data.sh; slpi/cdsp remain deferred)
 (
-    for rp in /sys/class/remoteproc/remoteproc*; do
-        [ -d "$rp" ] || continue
-        if [ "$(cat "$rp/state" 2>/dev/null)" = "offline" ]; then
-            echo start > "$rp/state" 2>>"$LOG" || true
-            echo "post-boot remoteproc $(basename "$rp"): $(cat "$rp/state" 2>/dev/null)" >> "$LOG"
-        fi
-    done
-
-    if [ -d /sys/bus/pci/devices/0002:01:00.0 ] && [ ! -d /sys/bus/mhi/devices/mhi0 ]; then
-        [ -e /sys/bus/pci/drivers/mhi-pci-generic/0002:01:00.0 ] && \
-            echo 0002:01:00.0 > /sys/bus/pci/drivers/mhi-pci-generic/unbind 2>>"$LOG" || true
-        echo 0002:01:00.0 > /sys/bus/pci/drivers/mhi-pci-generic/bind 2>>"$LOG" || true
-        echo "post-boot mhi-pci-generic rebind triggered" >> "$LOG"
-    fi
-
     if [ -d /sys/bus/pci/devices/0000:01:00.0 ] && [ ! -d /sys/class/net/wlan0 ]; then
         [ -e /sys/bus/pci/drivers/ath11k_pci/0000:01:00.0 ] && \
             echo 0000:01:00.0 > /sys/bus/pci/drivers/ath11k_pci/unbind 2>>"$LOG" || true
+        sleep 1
         echo 0000:01:00.0 > /sys/bus/pci/drivers/ath11k_pci/bind 2>>"$LOG" || true
-        echo "post-boot ath11k_pci rebind triggered" >> "$LOG"
+        echo "post-boot ath11k_pci bind triggered" >> "$LOG"
+        for _w in 1 2 3 4 5; do
+            [ -d /sys/class/net/wlan0 ] && break
+            sleep 1
+        done
+    fi
+
+    if [ -d /sys/class/net/wlan0 ]; then
+        RAW_MAC=$(sed -n 's/^wlan0=\([0-9a-fA-F]\{12\}\).*/\1/p' /mnt/vendor/persist/wlan_mac.bin 2>/dev/null | head -n 1)
+        if [ -n "$RAW_MAC" ]; then
+            FMT_MAC=$(echo "$RAW_MAC" | sed 's/\(..\)\(..\)\(..\)\(..\)\(..\)\(..\)/\1:\2:\3:\4:\5:\6/')
+            ip link set wlan0 address "$FMT_MAC" 2>>"$LOG" || true
+            echo "wlan0 MAC set from persist" >> "$LOG"
+        fi
+        setprop wlan.driver.status ok 2>>"$LOG" || true
+        echo "wlan0 ready: $(ip link show wlan0 2>/dev/null | tr '\n' ' ')" >> "$LOG"
     fi
 ) &
 
@@ -70,6 +72,23 @@ for dev in adsprpc-smd adsprpc-smd-secure sdsprpc-smd sdsprpc-smd-secure \
     [ -c "/dev/$dev" ] || continue
     chmod 0666 "/dev/$dev" 2>/dev/null || true
     chcon u:object_r:qdsp_device:s0 "/dev/$dev" 2>/dev/null || true
+done
+
+# Bring up ADSP remoteproc (verified clean on 6.18: msm/adsp/audio_pd UP) so APR/q6asm
+# registers the SM8250 dual-CS35L41 sound card. Keep slpi & cdsp deferred until TZ/XPU fix.
+for rp in /sys/class/remoteproc/remoteproc*; do
+    [ -r "$rp/name" ] || continue
+    if [ "$(cat "$rp/name" 2>/dev/null)" = "adsp" ]; then
+        if [ "$(cat "$rp/state" 2>/dev/null)" = "offline" ]; then
+            echo start > "$rp/state" 2>>"$LOG" || true
+            echo "Started ADSP remoteproc ($rp): state=$(cat "$rp/state" 2>/dev/null)" >> "$LOG"
+            for _a in 1 2 3 4 5; do
+                grep -q '[0-9]' /proc/asound/cards 2>/dev/null && break
+                sleep 1
+            done
+        fi
+        break
+    fi
 done
 
 if command -v tinymix >/dev/null 2>&1; then

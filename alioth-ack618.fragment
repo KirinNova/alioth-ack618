@@ -54,7 +54,10 @@ CONFIG_PCI_PWRCTRL=y
 CONFIG_PCI_PWRCTRL_PWRSEQ=y
 CONFIG_PCI_PWRCTRL_SLOT=y
 CONFIG_MHI_BUS=y
-CONFIG_MHI_BUS_PCI_GENERIC=y
+# Build mhi_pci_generic as an in-ramdisk module so post-fs-data.sh loads it
+# AFTER /vendor/firmware_mnt/image/sdx55m/sbl1.mbn is staged (built-in =y
+# probes at 0.93s with -ENOENT and SDX55M refuses runtime unbind/rebind).
+CONFIG_MHI_BUS_PCI_GENERIC=m
 CONFIG_POWER_SEQUENCING=y
 CONFIG_POWER_SEQUENCING_QCOM_WCN=y
 CONFIG_WIRELESS=y

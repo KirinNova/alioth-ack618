@@ -196,6 +196,10 @@ for sym in CONFIG_LTO_NONE CONFIG_RELOCATABLE CONFIG_RANDOMIZE_BASE CONFIG_ARM_Q
     exit 1
   fi
 done
+if ! grep -q "^CONFIG_MHI_BUS_PCI_GENERIC=m$" "$OUT/.config"; then
+  echo "ERROR: CONFIG_MHI_BUS_PCI_GENERIC is NOT =m in .config! Got: $(grep "^CONFIG_MHI_BUS_PCI_GENERIC=" "$OUT/.config" || echo unset)"
+  exit 1
+fi
 if grep -q "^CONFIG_EFI=y$" "$OUT/.config"; then
   echo "ERROR: CONFIG_EFI is still =y in .config! Expected unset for K40 ABL compatibility."
   exit 1
@@ -272,6 +276,30 @@ if [ "${DTB_ONLY:-0}" != "1" ]; then
   cp "$OUT/arch/arm64/boot/Image" "$DIST/Image-full"
   cp "$OUT/arch/arm64/boot/Image.gz" "$DIST/Image.gz"
   [ -f "$OUT/Module.symvers" ] && cp "$OUT/Module.symvers" "$DIST/Module.symvers"
+
+  MHI_KO_SRC="$OUT/drivers/bus/mhi/host/mhi_pci_generic.ko"
+  if [ ! -f "$MHI_KO_SRC" ]; then
+    echo "ERROR: expected in-tree module not found: $MHI_KO_SRC" >&2
+    exit 1
+  fi
+  "$STRIP_BIN" --strip-debug -o "$DIST/mhi_pci_generic.ko" "$MHI_KO_SRC"
+  if [ -f "$OUT/certs/signing_key.pem" ] && [ -f "$OUT/certs/signing_key.x509" ] && [ -x "$OUT/scripts/sign-file" ]; then
+    "$OUT/scripts/sign-file" sha256 "$OUT/certs/signing_key.pem" "$OUT/certs/signing_key.x509" "$DIST/mhi_pci_generic.ko"
+  fi
+  MHI_DEPS="$(modinfo -F depends "$DIST/mhi_pci_generic.ko" || true)"
+  if [ -n "$MHI_DEPS" ]; then
+    echo "ERROR: mhi_pci_generic.ko has unexpected module dependencies: $MHI_DEPS" >&2
+    exit 1
+  fi
+  MHI_VERMAGIC="$(modinfo -F vermagic "$DIST/mhi_pci_generic.ko" || true)"
+  case "$MHI_VERMAGIC" in
+    "$EXPECTED_KERNEL_RELEASE"*) ;;
+    *)
+      echo "ERROR: mhi_pci_generic.ko vermagic '$MHI_VERMAGIC' does not match '$EXPECTED_KERNEL_RELEASE'" >&2
+      exit 1
+      ;;
+  esac
+  echo "Verified mhi_pci_generic.ko: vermagic=$MHI_VERMAGIC depends=(none)"
 
   echo "=== [2/3] Building out-of-tree ext-kgsl (msm_kgsl.ko) against vmlinux.symvers ==="
   KGSL_BUILD="$OUT/ext-kgsl"
