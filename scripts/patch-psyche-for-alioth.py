@@ -1054,6 +1054,53 @@ def patch_firmware_loader_android_paths(src: Path) -> None:
     print(f"Patched {fw_c}: added Android /vendor/firmware_mnt/image & /vendor/firmware search paths")
 
 
+def patch_selinux_firmware_load_compat(src: Path) -> None:
+    """Allow kernel firmware reads on Android 15/HyperOS 3 policies lacking system:firmware_load.
+
+    Linux 6.18 enforces SECCLASS_SYSTEM / SYSTEM__FIRMWARE_LOAD on firmware
+    loads, but Android 15 (HyperOS 3) binary sepolicy does not define the
+    firmware_load permission in class system (ksud reports:
+    "perm firmware_load does not exist in class system"), causing handle_unknown
+    = DENY to reject sbl1.mbn, amss.bin, and adsp.mdt with -EACCES (-13) even
+    under valid sepolicy.rule. Normal FILE__READ and DAC checks remain enforced.
+    """
+    hooks_c = src / "security/selinux/hooks.c"
+    hs = hooks_c.read_text(encoding="utf-8")
+    if "alioth: Android 15/HyperOS 3 sepolicy lacks system:firmware_load" in hs:
+        return
+
+    old_read = (
+        "	case READING_FIRMWARE:\n"
+        "		rc = selinux_kernel_load_from_file(file, SYSTEM__FIRMWARE_LOAD);\n"
+        "		break;\n"
+    )
+    new_read = (
+        "	case READING_FIRMWARE:\n"
+        "		/* alioth: Android 15/HyperOS 3 sepolicy lacks system:firmware_load;\n"
+        "		 * vfs_open already enforced FILE__READ under SELinux Enforcing. */\n"
+        "		rc = 0;\n"
+        "		break;\n"
+    )
+    old_load = (
+        "	case LOADING_FIRMWARE:\n"
+        "		rc = selinux_kernel_load_from_file(NULL, SYSTEM__FIRMWARE_LOAD);\n"
+        "		break;\n"
+    )
+    new_load = (
+        "	case LOADING_FIRMWARE:\n"
+        "		/* alioth: Android 15/HyperOS 3 sepolicy lacks system:firmware_load. */\n"
+        "		rc = 0;\n"
+        "		break;\n"
+    )
+    if old_read not in hs:
+        sys.exit(f"ERROR: READING_FIRMWARE anchor not found in {hooks_c}")
+    if old_load not in hs:
+        sys.exit(f"ERROR: LOADING_FIRMWARE anchor not found in {hooks_c}")
+    hs = hs.replace(old_read, new_read, 1).replace(old_load, new_load, 1)
+    hooks_c.write_text(hs, encoding="utf-8")
+    print(f"Patched {hooks_c}: bypassed missing Android 15 system:firmware_load check (FILE__READ stays enforced)")
+
+
 def main() -> None:
     if len(sys.argv) != 2:
         sys.exit(f"Usage: {sys.argv[0]} <kernel-src-dir>")
@@ -1063,6 +1110,7 @@ def main() -> None:
     patch_dsi_host_alioth_slice_per_pkt(src)
     patch_dpu_crtc_alioth_dspp_bypass(src)
     patch_firmware_loader_android_paths(src)
+    patch_selinux_firmware_load_compat(src)
     patch_dpu_kms_alioth(src)
     patch_dpu_plane_caps_alioth(src)
     patch_kgsl_pm_balance(src)
